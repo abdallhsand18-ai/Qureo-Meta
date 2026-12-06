@@ -24,6 +24,5 @@ nixLibs = [
   "cairo",
   "alsa-lib",
   "gtk3",
-  "libgbm",
   "libxshmfence"
 ]
