@@ -1,2 +1,29 @@
 [phases.setup]
-nixLibs = ["...", "glib"]
+nixLibs = [
+  "...",
+  "glib",
+  "nspr",
+  "nss",
+  "atk",
+  "at-spi2-atk",
+  "at-spi2-core",
+  "cups",
+  "dbus",
+  "libdrm",
+  "xorg.libX11",
+  "xorg.libXcomposite",
+  "xorg.libXdamage",
+  "xorg.libXext",
+  "xorg.libXfixes",
+  "xorg.libXrandr",
+  "mesa",
+  "expat",
+  "xorg.libxcb",
+  "libxkbcommon",
+  "pango",
+  "cairo",
+  "alsa-lib",
+  "gtk3",
+  "libgbm",
+  "libxshmfence"
+]
