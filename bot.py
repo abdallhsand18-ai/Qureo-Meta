@@ -1,6 +1,11 @@
+```python
 import os
 import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -8,16 +13,12 @@ from telegram.ext import (
     ContextTypes,
 )
 
-logging.basicConfig(level=logging.INFO)
-
 TOKEN = os.getenv("BOT_TOKEN")
 
-COURSES = {
-    "first_js": ("JavaScript - أولى ثانوي", 42, "فصل"),
-    "second_js": ("JavaScript - تانية ثانوي", 54, "فصل"),
-    "second_python": ("Python - تانية ثانوي", 25, "فصل"),
-    "finance": ("الثقافة المالية", 134, "درس"),
-}
+QUREO = "https://me-portal.qureo.education/"
+SPX = "https://egy.app.spx-learning-square.com/dashboard"
+
+logging.basicConfig(level=logging.INFO)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -27,8 +28,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]
 
     await update.message.reply_text(
-        "أهلاً بك في Qureo Meta 🤖\n\n"
-        "اختر نوع المدرسة:",
+        "مرحبًا بك في Qureo Meta 🤖\n\nاختر نوع المدرسة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
@@ -39,7 +39,7 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data
 
-    if data in ["ar", "en"]:
+    if data in ("ar", "en"):
         context.user_data["school"] = data
 
         keyboard = [
@@ -52,54 +52,60 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
-    elif data in ["first", "second"]:
+    elif data in ("first", "second"):
         context.user_data["grade"] = data
 
         if data == "first":
-            keyboard = [
-                [InlineKeyboardButton("JavaScript", callback_data="first_js")]
+            courses = [
+                [InlineKeyboardButton("JavaScript - 42 فصل", callback_data="js1")]
             ]
         else:
-            keyboard = [
-                [InlineKeyboardButton("JavaScript", callback_data="second_js")],
-                [InlineKeyboardButton("Python", callback_data="second_python")],
-                [InlineKeyboardButton("الثقافة المالية", callback_data="finance")],
+            courses = [
+                [InlineKeyboardButton("JavaScript - 54 فصل", callback_data="js2")],
+                [InlineKeyboardButton("Python - 25 فصل", callback_data="py")],
+                [InlineKeyboardButton("الثقافة المالية - 134 درس", callback_data="spx")],
             ]
 
         await query.edit_message_text(
-            "اختر الكورس المطلوب:",
+            "اختر الكورس:",
+            reply_markup=InlineKeyboardMarkup(courses),
+        )
+
+    elif data in ("js1", "js2", "py", "spx"):
+        courses = {
+            "js1": ("JavaScript أولى ثانوي", QUREO),
+            "js2": ("JavaScript تانية ثانوي", QUREO),
+            "py": ("Python تانية ثانوي", QUREO),
+            "spx": ("الثقافة المالية", SPX),
+        }
+
+        name, url = courses[data]
+
+        keyboard = [
+            [InlineKeyboardButton("فتح المنصة", url=url)],
+        ]
+
+        await query.edit_message_text(
+            f"اخترت: {name}\n\n"
+            "افتح المنصة وسجّل الدخول من الموقع الرسمي.\n"
+            "حماية كلمة المرور مهمة؛ لا ترسلها في المحادثة.\n\n"
+            "محرك الدخول الآلي وحل التدريبات لم يتم ربطه بعد.",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
-    elif data in COURSES:
-        name, count, unit = COURSES[data]
-        context.user_data["course"] = data
 
-        await query.edit_message_text(
-            f"✅ تم اختيار الكورس:\n\n"
-            f"📚 {name}\n"
-            f"📊 المحتوى: {count} {unit}\n\n"
-            "المرحلة التالية: تسجيل الدخول الآمن إلى المنصة.\n\n"
-            "⚠️ تسجيل الدخول ومحرك حل التدريبات لم يتم ربطهما بعد."
-        )
-
-
-async def main():
+def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN is missing")
 
     app = Application.builder().token(TOKEN).build()
-
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(buttons))
 
-    print("QUREO META IS RUNNING!")
-    await app.initialize()
-    await app.start()
-    await app.updater.start_polling()
-    await __import__("asyncio").Event().wait()
+    print("Qureo Meta is running")
+    app.run_polling()
 
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    main()
+```
