@@ -1,5 +1,6 @@
 import os
 import logging
+
 from telegram import (
     Update,
     InlineKeyboardButton,
@@ -17,7 +18,12 @@ TOKEN = os.getenv("BOT_TOKEN")
 QUREO = "https://me-portal.qureo.education/"
 SPX = "https://egy.app.spx-learning-square.com/dashboard"
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
+
+logger = logging.getLogger(__name__)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -87,8 +93,8 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             f"اخترت: {name}\n\n"
             "افتح المنصة وسجّل الدخول من الموقع الرسمي.\n"
-            "حماية كلمة المرور مهمة؛ لا ترسلها في المحادثة.\n\n"
-            "محرك الدخول الآلي وحل التدريبات لم يتم ربطه بعد.",
+            "لا ترسل كلمة المرور في محادثة البوت.\n\n"
+            "تنبيه: محرك الدخول الآلي وحل التدريبات لم يتم ربطه بعد.",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
@@ -98,13 +104,14 @@ def main():
         raise RuntimeError("BOT_TOKEN is missing")
 
     app = Application.builder().token(TOKEN).build()
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(buttons))
 
     print("Qureo Meta is running")
+
     app.run_polling()
 
 
 if __name__ == "__main__":
     main()
-```
