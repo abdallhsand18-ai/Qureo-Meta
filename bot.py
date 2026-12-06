@@ -1,11 +1,7 @@
 import os
 import logging
 
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -67,10 +63,6 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
             current_url = page.url
             status = response.status if response else "غير معروف"
 
-            logger.info("QUREO page title: %s", title)
-            logger.info("QUREO page URL: %s", current_url)
-            logger.info("QUREO HTTP status: %s", status)
-
             await browser.close()
 
         await message.edit_text(
@@ -82,12 +74,9 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except Exception as e:
         logger.exception("Browser test failed")
-
-        error_text = repr(e)
-
         await message.edit_text(
             "❌ اختبار المتصفح فشل.\n\n"
-            f"تفاصيل الخطأ:\n{error_text[-3000:]}"
+            f"تفاصيل الخطأ:\n{repr(e)[-3000:]}"
         )
 
 
@@ -163,10 +152,8 @@ def main():
     app.add_handler(CallbackQueryHandler(buttons))
 
     print("Qureo Meta is running")
-
     app.run_polling()
 
 
 if __name__ == "__main__":
     main()
-```
