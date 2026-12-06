@@ -12,6 +12,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     ContextTypes,
 )
+from playwright.async_api import async_playwright
 
 TOKEN = os.getenv("BOT_TOKEN")
 
@@ -36,6 +37,53 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "مرحبًا بك في Qureo Meta 🤖\n\nاختر نوع المدرسة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
+
+
+async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.message.reply_text(
+        "⏳ جاري اختبار فتح موقع QUREO..."
+    )
+
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox"],
+            )
+
+            page = await browser.new_page()
+
+            response = await page.goto(
+                QUREO,
+                wait_until="domcontentloaded",
+                timeout=45000,
+            )
+
+            title = await page.title()
+            current_url = page.url
+
+            status = response.status if response else "غير معروف"
+
+            logger.info("QUREO page title: %s", title)
+            logger.info("QUREO page URL: %s", current_url)
+            logger.info("QUREO HTTP status: %s", status)
+
+            await browser.close()
+
+        await message.edit_text(
+            "✅ اختبار المتصفح نجح!\n\n"
+            f"عنوان الصفحة: {title}\n"
+            f"حالة الاتصال: {status}\n"
+            f"الرابط: {current_url}"
+        )
+
+    except Exception as e:
+        logger.exception("Browser test failed")
+
+        await message.edit_text(
+            "❌ اختبار المتصفح فشل.\n\n"
+            f"الخطأ: {str(e)[:700]}"
+        )
 
 
 async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -106,6 +154,7 @@ def main():
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("testbrowser", testbrowser))
     app.add_handler(CallbackQueryHandler(buttons))
 
     print("Qureo Meta is running")
