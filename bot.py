@@ -48,7 +48,11 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with async_playwright() as p:
             browser = await p.chromium.launch(
                 headless=True,
-                args=["--no-sandbox"],
+                args=[
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                ],
             )
 
             page = await browser.new_page()
@@ -61,7 +65,6 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             title = await page.title()
             current_url = page.url
-
             status = response.status if response else "غير معروف"
 
             logger.info("QUREO page title: %s", title)
@@ -80,9 +83,13 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         logger.exception("Browser test failed")
 
+        error_text = repr(e)
+
         await message.edit_text(
             "❌ اختبار المتصفح فشل.\n\n"
-    f"الخطأ: {str(e)[-3000:]}"
+            f"تفاصيل الخطأ:\n{error_text[-3000:]}"
+        )
+
 
 async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -162,3 +169,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+```
