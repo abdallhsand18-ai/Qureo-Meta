@@ -82,9 +82,7 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await message.edit_text(
             "❌ اختبار المتصفح فشل.\n\n"
-            f"الخطأ: {str(e)[:700]}"
-        )
-
+    f"الخطأ: {str(e)[-3000:]}"
 
 async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
