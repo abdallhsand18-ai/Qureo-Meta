@@ -27,6 +27,11 @@ MANIFEST_URL = (
     "assets/manifest-0a4c9b4f.js"
 )
 
+CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -40,20 +45,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     keyboard = [
         [
-            InlineKeyboardButton(
-                "حكومي عربي 🇪🇬",
-                callback_data="school_ar"
-            ),
-            InlineKeyboardButton(
-                "لغات 🌍",
-                callback_data="school_en"
-            ),
+            InlineKeyboardButton("حكومي عربي 🇪🇬", callback_data="school_ar"),
+            InlineKeyboardButton("لغات 🌍", callback_data="school_en"),
         ]
     ]
 
     await update.message.reply_text(
-        "أهلاً بك في Qureo Meta 🤖\n\n"
-        "اختر نوع المدرسة:",
+        "أهلاً بك في Qureo Meta 🤖\n\nاختر نوع المدرسة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
@@ -71,14 +69,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         keyboard = [
             [
-                InlineKeyboardButton(
-                    "أولى ثانوي",
-                    callback_data="grade_1"
-                ),
-                InlineKeyboardButton(
-                    "تانية ثانوي",
-                    callback_data="grade_2"
-                ),
+                InlineKeyboardButton("أولى ثانوي", callback_data="grade_1"),
+                InlineKeyboardButton("تانية ثانوي", callback_data="grade_2"),
             ]
         ]
 
@@ -92,35 +84,32 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["grade"] = data
 
         if data == "grade_1":
-
             courses = [
                 [
                     InlineKeyboardButton(
                         "JavaScript - 42 فصل",
-                        callback_data="course_js1"
+                        callback_data="course_js1",
                     )
                 ]
             ]
-
         else:
-
             courses = [
                 [
                     InlineKeyboardButton(
                         "JavaScript - 54 فصل",
-                        callback_data="course_js2"
+                        callback_data="course_js2",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         "Python - 25 فصل",
-                        callback_data="course_py"
+                        callback_data="course_py",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         "الثقافة المالية - 134 درس",
-                        callback_data="course_finance"
+                        callback_data="course_finance",
                     )
                 ],
             ]
@@ -138,19 +127,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [
                 InlineKeyboardButton(
                     "تسجيل الدخول للتعلّم 📚",
-                    url=QUREO
+                    url=QUREO,
                 )
             ],
             [
                 InlineKeyboardButton(
                     "فتح SPX",
-                    url=SPX
+                    url=SPX,
                 )
             ],
             [
                 InlineKeyboardButton(
                     "فحص QUREO",
-                    callback_data="inspect_qureo"
+                    callback_data="inspect_qureo",
                 )
             ],
         ]
@@ -170,19 +159,20 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    await update.message.reply_text(
-        "جارٍ اختبار صفحة QUREO..."
-    )
+    await update.message.reply_text("جارٍ اختبار صفحة QUREO...")
 
     browser = None
 
     try:
-
         async with async_playwright() as p:
 
             browser = await p.chromium.launch(headless=True)
 
-            page = await browser.new_page()
+            page = await browser.new_page(
+                user_agent=CHROME_UA,
+                viewport={"width": 1365, "height": 900},
+                locale="en-US",
+            )
 
             response = await page.goto(
                 QUREO,
@@ -194,25 +184,21 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             status = response.status if response else "غير معروف"
 
-            result = (
-                "✅ انتهى اختبار صفحة QUREO\n\n"
-                f"عنوان الصفحة: {await page.title()}\n"
-                f"حالة الاتصال: {status}\n"
-                f"الرابط الحالي: {page.url}"
+            await update.message.reply_text(
+                "✅ انتهى اختبار المتصفح\n\n"
+                f"العنوان: {await page.title()}\n"
+                f"HTTP: {status}\n"
+                f"الرابط: {page.url}\n"
+                f"User-Agent: {CHROME_UA[:70]}..."
             )
 
-            await update.message.reply_text(result)
-
     except Exception as e:
-
         logger.exception("Browser test failed")
-
         await update.message.reply_text(
-            f"❌ فشل اختبار المتصفح:\n{str(e)[:1500]}"
+            f"❌ فشل الاختبار:\n{str(e)[:1200]}"
         )
 
     finally:
-
         if browser:
             await browser.close()
 
@@ -220,159 +206,172 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "🔍 بفحص تحميل ملفات QUREO...\n"
-        "انتظر حتى ينتهي الفحص."
+        "🔍 جاري اختبار QUREO بطريقتين...\n"
+        "قد يستغرق الفحص بعض الوقت."
     )
 
     browser = None
+    report = []
 
     try:
-
         async with async_playwright() as p:
 
-            browser = await p.chromium.launch(headless=True)
-
-            page = await browser.new_page(
-                viewport={"width": 1365, "height": 900}
-            )
-
-            script_responses = []
-
-            async def capture(response):
-
-                if response.request.resource_type == "script":
-                    script_responses.append(response)
-
-            page.on("response", capture)
-
-            # الطلب المباشر للـ Manifest
-
-            direct_result = None
+            # الاختبار الأول: طلب مباشر مع ترويسات متصفح
+            report.extend([
+                "===== 1. الطلب المباشر =====",
+            ])
 
             try:
+                request_context = await p.request.new_context(
+                    user_agent=CHROME_UA,
+                    extra_http_headers={
+                        "Accept": (
+                            "text/javascript, application/javascript, "
+                            "*/*;q=0.8"
+                        ),
+                        "Referer": QUREO,
+                    },
+                    timeout=60000,
+                )
 
-                direct_response = await page.request.get(
-                    MANIFEST_URL,
-                    timeout=60000
+                direct_response = await request_context.get(
+                    MANIFEST_URL
                 )
 
                 direct_headers = direct_response.headers
                 direct_body = await direct_response.text()
 
-                direct_result = {
-                    "status": direct_response.status,
-                    "content_type": direct_headers.get(
-                        "content-type", "unknown"
-                    ),
-                    "server": direct_headers.get(
-                        "server", "unknown"
-                    ),
-                    "body": direct_body[:300].replace("\n", " "),
-                    "is_javascript": (
-                        "window.__remixManifest" in direct_body
-                        or "javascript" in direct_headers.get(
-                            "content-type", ""
-                        ).lower()
-                    )
-                }
+                report.extend([
+                    f"HTTP: {direct_response.status}",
+                    f"Content-Type: {direct_headers.get('content-type', 'unknown')}",
+                    f"Server: {direct_headers.get('server', 'unknown')}",
+                    f"Final URL: {direct_response.url}",
+                    f"JavaScript: {'نعم' if 'window.__remixManifest' in direct_body else 'لا'}",
+                    f"بداية المحتوى: {direct_body[:200].replace(chr(10), ' ')}",
+                ])
 
-            except Exception as error:
+                await request_context.dispose()
 
-                direct_result = {
-                    "error": str(error)[:300]
-                }
+            except Exception as e:
+                report.append(f"فشل الطلب المباشر: {str(e)[:250]}")
 
-            # تحميل الصفحة داخل Chromium
+            # الاختبار الثاني: متصفح Chromium بإعدادات Chrome
+            report.extend([
+                "",
+                "===== 2. Chromium بإعدادات Chrome =====",
+            ])
+
+            browser = await p.chromium.launch(headless=True)
+
+            context_browser = await browser.new_context(
+                user_agent=CHROME_UA,
+                viewport={"width": 1365, "height": 900},
+                locale="en-US",
+                timezone_id="Africa/Cairo",
+                extra_http_headers={
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+
+            page = await context_browser.new_page()
+
+            script_responses = []
+            failed_requests = []
+            console_errors = []
+            page_errors = []
+
+            page.on(
+                "response",
+                lambda response: script_responses.append(response)
+                if response.request.resource_type == "script"
+                else None,
+            )
+
+            page.on(
+                "requestfailed",
+                lambda request: failed_requests.append(
+                    f"{request.url}: {request.failure}"
+                ),
+            )
+
+            page.on(
+                "console",
+                lambda message: console_errors.append(message.text)
+                if message.type == "error"
+                else None,
+            )
+
+            page.on(
+                "pageerror",
+                lambda error: page_errors.append(str(error)),
+            )
 
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
-                timeout=60000
+                timeout=60000,
             )
 
             await page.wait_for_timeout(8000)
 
-            result = [
-                "✅ تقرير مقارنة تحميل QUREO",
-                "",
-                "--- الطلب المباشر من الاستضافة ---",
-            ]
-
-            if "error" in direct_result:
-
-                result.append(
-                    f"فشل الطلب المباشر: {direct_result['error']}"
-                )
-
-            else:
-
-                result.extend([
-                    f"HTTP: {direct_result['status']}",
-                    f"Content-Type: {direct_result['content_type']}",
-                    f"Server: {direct_result['server']}",
-                    f"JavaScript محتمل: {direct_result['is_javascript']}",
-                    f"بداية المحتوى: {direct_result['body']}",
-                ])
-
-            result.extend([
-                "",
-                "--- تحميل الصفحة داخل Chromium ---",
+            report.extend([
                 f"HTTP الصفحة: {response.status if response else 'غير معروف'}",
                 f"العنوان: {await page.title()}",
                 f"الرابط: {page.url}",
-                f"عدد استجابات Scripts: {len(script_responses)}",
+                f"عدد ملفات Scripts: {len(script_responses)}",
             ])
 
-            for script_response in script_responses[:10]:
+            for script in script_responses[:8]:
 
                 try:
+                    body = await script.text()
+                    headers = script.headers
 
-                    body = await script_response.text()
-
-                    body = (
-                        body[:300]
-                        .replace("\n", " ")
-                        .replace("\r", " ")
+                    is_js = (
+                        "window.__remixManifest" in body
+                        or "javascript" in headers.get(
+                            "content-type", ""
+                        ).lower()
                     )
 
-                    headers = script_response.headers
-
-                    content_type = headers.get(
-                        "content-type", "unknown"
-                    )
-
-                    is_html = (
-                        "<!DOCTYPE html" in body.upper()
-                        or "<HTML" in body.upper()
-                    )
-
-                    result.extend([
+                    report.extend([
                         "",
-                        "--------------------",
-                        f"الرابط: {script_response.url}",
-                        f"HTTP: {script_response.status}",
-                        f"Content-Type: {content_type}",
-                        f"Server: {headers.get('server', 'unknown')}",
-                        f"هل المحتوى HTML؟ {is_html}",
-                        f"بداية المحتوى: {body}",
+                        "--- ملف ---",
+                        f"الرابط: {script.url}",
+                        f"HTTP: {script.status}",
+                        f"Content-Type: {headers.get('content-type', 'unknown')}",
+                        f"JavaScript محتمل: {is_js}",
+                        f"بداية المحتوى: {body[:180].replace(chr(10), ' ')}",
                     ])
 
-                except Exception as error:
+                except Exception as e:
+                    report.append(f"خطأ قراءة الملف: {str(e)[:150]}")
 
-                    result.append(
-                        f"تعذر قراءة الاستجابة: {str(error)[:150]}"
-                    )
+            report.extend([
+                "",
+                "===== 3. الأخطاء =====",
+                f"عدد الطلبات الفاشلة: {len(failed_requests)}",
+                f"عدد أخطاء Console: {len(console_errors)}",
+                f"عدد أخطاء الصفحة: {len(page_errors)}",
+            ])
 
-            message = "\n".join(result)
+            for item in failed_requests[:3]:
+                report.append(f"طلب فاشل: {item[:250]}")
 
-            for i in range(0, len(message), 3500):
+            for item in console_errors[:3]:
+                report.append(f"Console: {item[:250]}")
 
-                await update.message.reply_text(
-                    message[i:i + 3500]
-                )
+            for item in page_errors[:3]:
+                report.append(f"Page Error: {item[:250]}")
+
+            await context_browser.close()
+
+        message = "\n".join(report)
+
+        for i in range(0, len(message), 3500):
+            await update.message.reply_text(message[i:i + 3500])
 
     except Exception as e:
-
         logger.exception("QUREO inspection failed")
 
         await update.message.reply_text(
@@ -380,7 +379,6 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     finally:
-
         if browser:
             await browser.close()
 
@@ -398,9 +396,7 @@ def main():
     app.add_handler(CommandHandler("testbrowser", testbrowser))
     app.add_handler(CommandHandler("inspect", inspect))
 
-    app.add_handler(
-        CallbackQueryHandler(button_handler)
-    )
+    app.add_handler(CallbackQueryHandler(button_handler))
 
     logger.info("Qureo Meta bot started")
 
