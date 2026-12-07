@@ -19,7 +19,9 @@ from playwright.async_api import async_playwright
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-QUREO = "https://me-portal.qureo.education/"
+# صفحة تسجيل الدخول للتعلّم مباشرة
+QUREO = "https://me-portal.qureo.education/login"
+
 SPX = "https://egy.app.spx-learning-square.com/login"
 
 
@@ -139,7 +141,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = [
             [
                 InlineKeyboardButton(
-                    "فتح QUREO",
+                    "تسجيل الدخول للتعلّم 📚",
                     url=QUREO
                 )
             ],
@@ -159,7 +161,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await query.edit_message_text(
             "تم اختيار الكورس بنجاح ✅\n\n"
-            "يمكنك فحص صفحة QUREO من هنا:",
+            "اضغط تسجيل الدخول للتعلّم لفتح صفحة QUREO الصحيحة.",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
@@ -177,7 +179,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "جارٍ اختبار المتصفح..."
+        "جارٍ اختبار صفحة تسجيل الدخول..."
     )
 
     try:
@@ -199,10 +201,10 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
             status = response.status if response else "غير معروف"
 
             result = (
-                "✅ اختبار المتصفح نجح!\n\n"
+                "✅ انتهى اختبار صفحة تسجيل الدخول\n\n"
                 f"عنوان الصفحة: {await page.title()}\n"
                 f"حالة الاتصال: {status}\n"
-                f"الرابط: {page.url}"
+                f"الرابط الحالي: {page.url}"
             )
 
             await browser.close()
@@ -219,13 +221,13 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # =====================================
-# INSPECT QUREO - JAVASCRIPT DIAGNOSTIC
+# INSPECT QUREO
 # =====================================
 
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "🔍 بفحص ملفات تشغيل QUREO...\n"
+        "🔍 بفحص صفحة تسجيل الدخول في QUREO...\n"
         "انتظر حتى ينتهي الفحص."
     )
 
@@ -247,8 +249,6 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
             failed_requests = []
             page_errors = []
 
-            # تسجيل استجابات ملفات JavaScript
-
             page.on(
                 "response",
                 lambda response: script_responses.append({
@@ -264,8 +264,6 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 else None
             )
 
-            # أخطاء Console
-
             page.on(
                 "console",
                 lambda msg: console_errors.append(
@@ -275,16 +273,12 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 else None
             )
 
-            # أخطاء JavaScript
-
             page.on(
                 "pageerror",
                 lambda error: page_errors.append(
                     str(error)[:400]
                 )
             )
-
-            # الطلبات الفاشلة
 
             page.on(
                 "requestfailed",
@@ -300,7 +294,7 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 timeout=60000
             )
 
-            await page.wait_for_timeout(10000)
+            await page.wait_for_timeout(8000)
 
             html = await page.content()
 
@@ -313,73 +307,85 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 }))
             """)
 
-            status = (
-                response.status
-                if response
-                else "غير معروف"
-            )
+            fields = await page.locator(
+                "input"
+            ).evaluate_all("""
+                els => els.map(el => ({
+                    type: el.type,
+                    name: el.name,
+                    placeholder: el.placeholder,
+                    id: el.id
+                }))
+            """)
+
+            buttons = await page.locator(
+                "button"
+            ).evaluate_all("""
+                els => els.map(el => ({
+                    text: (el.innerText || "").trim(),
+                    type: el.type
+                }))
+            """)
+
+            status = response.status if response else "غير معروف"
 
             result = [
-                "✅ تقرير تشخيص QUREO",
+                "✅ تقرير فحص صفحة تسجيل الدخول",
                 f"HTTP: {status}",
                 f"العنوان: {await page.title()}",
                 f"الرابط: {page.url}",
                 f"حجم HTML: {len(html)}",
-                "\n--- ملفات Script الموجودة ---"
+                "\n--- حقول الإدخال ---"
             ]
 
-            for item in scripts[:20]:
-
-                result.append(
-                    f"النوع: {item['type']}\n"
-                    f"المصدر: {item['src'][:300]}"
-                )
-
-            result.append(
-                "\n--- استجابات ملفات JavaScript ---"
+            result.extend(
+                [
+                    f"النوع: {item['type']} | "
+                    f"الاسم: {item['name']} | "
+                    f"المعرف: {item['id']} | "
+                    f"Placeholder: {item['placeholder']}"
+                    for item in fields[:20]
+                ] or ["لم يتم العثور على حقول إدخال."]
             )
 
-            if script_responses:
-
-                for item in script_responses[:30]:
-
-                    result.append(
-                        f"HTTP: {item['status']}\n"
-                        f"نوع الطلب: {item['type']}\n"
-                        f"Content-Type: {item['content_type']}\n"
-                        f"الرابط: {item['url'][:300]}\n"
-                    )
-
-            else:
-
-                result.append(
-                    "لم يتم تسجيل استجابات JavaScript."
-                )
-
-            result.append(
-                "\n--- أخطاء JavaScript ---"
-            )
+            result.append("\n--- الأزرار ---")
 
             result.extend(
-                page_errors[:15]
+                [
+                    f"{item['text']} | النوع: {item['type']}"
+                    for item in buttons[:20]
+                ] or ["لم يتم العثور على أزرار."]
+            )
+
+            result.append("\n--- ملفات JavaScript ---")
+
+            result.extend(
+                [
+                    f"HTTP: {item['status']} | "
+                    f"Content-Type: {item['content_type']}\n"
+                    f"{item['url'][:250]}"
+                    for item in script_responses[:20]
+                ] or ["لم يتم تسجيل ملفات JavaScript."]
+            )
+
+            result.append("\n--- أخطاء JavaScript ---")
+
+            result.extend(
+                page_errors[:10]
                 or ["لا توجد أخطاء JavaScript مسجلة."]
             )
 
-            result.append(
-                "\n--- أخطاء Console ---"
-            )
+            result.append("\n--- أخطاء Console ---")
 
             result.extend(
-                console_errors[:15]
+                console_errors[:10]
                 or ["لا توجد أخطاء Console."]
             )
 
-            result.append(
-                "\n--- الطلبات الفاشلة ---"
-            )
+            result.append("\n--- الطلبات الفاشلة ---")
 
             result.extend(
-                failed_requests[:15]
+                failed_requests[:10]
                 or ["لا توجد طلبات فاشلة."]
             )
 
@@ -395,9 +401,7 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except Exception as e:
 
-        logger.exception(
-            "QUREO diagnostic failed"
-        )
+        logger.exception("QUREO diagnostic failed")
 
         await update.message.reply_text(
             f"❌ حدث خطأ أثناء الفحص:\n{str(e)[:1000]}"
@@ -434,9 +438,7 @@ def main():
         CallbackQueryHandler(button_handler)
     )
 
-    logger.info(
-        "Qureo Meta bot started"
-    )
+    logger.info("Qureo Meta bot started")
 
     app.run_polling()
 
