@@ -1,33 +1,52 @@
 import os
-import re
 import logging
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+
 from telegram.ext import (
     Application,
     CommandHandler,
     CallbackQueryHandler,
     ContextTypes,
 )
+
 from playwright.async_api import async_playwright
+
 
 TOKEN = os.getenv("BOT_TOKEN")
 
 QUREO = "https://me-portal.qureo.education/"
 SPX = "https://egy.app.spx-learning-square.com/login"
 
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
 logger = logging.getLogger(__name__)
 
 
+# =========================
+# START
+# =========================
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     keyboard = [
         [
-            InlineKeyboardButton("حكومي عربي 🇪🇬", callback_data="school_ar"),
-            InlineKeyboardButton("لغات 🌍", callback_data="school_en"),
+            InlineKeyboardButton(
+                "حكومي عربي 🇪🇬",
+                callback_data="school_ar"
+            ),
+            InlineKeyboardButton(
+                "لغات 🌍",
+                callback_data="school_en"
+            ),
         ]
     ]
 
@@ -37,19 +56,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# =========================
+# BUTTON HANDLER
+# =========================
+
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     query = update.callback_query
     await query.answer()
 
     data = query.data
 
     if data.startswith("school_"):
+
         context.user_data["school"] = data
 
         keyboard = [
             [
-                InlineKeyboardButton("أولى ثانوي", callback_data="grade_1"),
-                InlineKeyboardButton("تانية ثانوي", callback_data="grade_2"),
+                InlineKeyboardButton(
+                    "أولى ثانوي",
+                    callback_data="grade_1"
+                ),
+                InlineKeyboardButton(
+                    "تانية ثانوي",
+                    callback_data="grade_2"
+                ),
             ]
         ]
 
@@ -59,29 +90,41 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif data.startswith("grade_"):
+
         context.user_data["grade"] = data
 
         if data == "grade_1":
+
             courses = [
-                [InlineKeyboardButton(
-                    "JavaScript - 42 فصل",
-                    callback_data="course_js1",
-                )]
+                [
+                    InlineKeyboardButton(
+                        "JavaScript - 42 فصل",
+                        callback_data="course_js1"
+                    )
+                ]
             ]
+
         else:
+
             courses = [
-                [InlineKeyboardButton(
-                    "JavaScript - 54 فصل",
-                    callback_data="course_js2",
-                )],
-                [InlineKeyboardButton(
-                    "Python - 25 فصل",
-                    callback_data="course_py",
-                )],
-                [InlineKeyboardButton(
-                    "الثقافة المالية - 134 درس",
-                    callback_data="course_finance",
-                )],
+                [
+                    InlineKeyboardButton(
+                        "JavaScript - 54 فصل",
+                        callback_data="course_js2"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "Python - 25 فصل",
+                        callback_data="course_py"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "الثقافة المالية - 134 درس",
+                        callback_data="course_finance"
+                    )
+                ],
             ]
 
         await query.edit_message_text(
@@ -90,11 +133,22 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif data.startswith("course_"):
+
         context.user_data["course"] = data
 
         keyboard = [
-            [InlineKeyboardButton("فتح QUREO", url=QUREO)],
-            [InlineKeyboardButton("فتح SPX", url=SPX)],
+            [
+                InlineKeyboardButton(
+                    "فتح QUREO",
+                    url=QUREO
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "فتح SPX",
+                    url=SPX
+                )
+            ],
         ]
 
         await query.edit_message_text(
@@ -104,18 +158,30 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+# =========================
+# TEST BROWSER
+# =========================
+
 async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("جارٍ اختبار المتصفح...")
+
+    await update.message.reply_text(
+        "جارٍ اختبار المتصفح..."
+    )
 
     try:
+
         async with async_playwright() as p:
+
             browser = await p.chromium.launch(headless=True)
+
             page = await browser.new_page()
+
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
+
             await page.wait_for_timeout(3000)
 
             status = response.status if response else "غير معروف"
@@ -132,20 +198,30 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(result)
 
     except Exception as e:
+
         logger.exception("Browser test failed")
+
         await update.message.reply_text(
             f"❌ فشل اختبار المتصفح:\n{str(e)[:1500]}"
         )
 
 
+# =========================
+# INSPECT QUREO
+# =========================
+
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     await update.message.reply_text(
-        "جارٍ فتح QUREO والبحث عن خيار التعلّم..."
+        "جارٍ فحص صفحة QUREO والإطارات..."
     )
 
     try:
+
         async with async_playwright() as p:
+
             browser = await p.chromium.launch(headless=True)
+
             page = await browser.new_page()
 
             response = await page.goto(
@@ -154,84 +230,63 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 timeout=60000,
             )
 
-            await page.wait_for_timeout(4000)
+            await page.wait_for_timeout(7000)
 
-            # البحث عن خيار التعلّم بالعربي أو الإنجليزي.
-            clicked = await page.evaluate("""
-            () => {
-                const elements = Array.from(
-                    document.querySelectorAll(
-                        'a, button, [role="button"], div, span'
-                    )
-                );
-
-                const candidates = elements
-                    .map(el => {
-                        const text = (el.innerText || el.textContent || "")
-                            .replace(/\\\\s+/g, " ")
-                            .trim();
-
-                        const rect = el.getBoundingClientRect();
-                        const style = window.getComputedStyle(el);
-
-                        const visible =
-                            rect.width > 0 &&
-                            rect.height > 0 &&
-                            style.display !== "none" &&
-                            style.visibility !== "hidden";
-
-                        const learning =
-                            /التعلّم|التعلم|تعلم|learning/i.test(text);
-
-                        const spx = /spx|سبريكس/i.test(text);
-
-                        return {el, text, visible, learning, spx};
-                    })
-                    .filter(item =>
-                        item.visible &&
-                        item.learning &&
-                        !item.spx &&
-                        item.text.length > 0 &&
-                        item.text.length < 250
-                    )
-                    .sort((a, b) => a.text.length - b.text.length);
-
-                if (candidates.length === 0) {
-                    return {
-                        clicked: false,
-                        options: elements
-                            .filter(el => {
-                                const r = el.getBoundingClientRect();
-                                const s = getComputedStyle(el);
-                                return r.width > 0 &&
-                                    r.height > 0 &&
-                                    s.display !== "none" &&
-                                    s.visibility !== "hidden";
-                            })
-                            .map(el => ({
-                                text: (el.innerText || el.textContent || "")
-                                    .replace(/\\\\s+/g, " ")
-                                    .trim(),
-                                tag: el.tagName
-                            }))
-                            .filter(x => x.text.length > 0 && x.text.length < 120)
-                            .slice(0, 25)
-                    };
-                }
-
-                const chosen = candidates[0];
-                chosen.el.click();
-
-                return {
-                    clicked: true,
-                    text: chosen.text
-                };
-            }
-            """)
-
-            await page.wait_for_timeout(5000)
+            result = []
 
             status = response.status if response else "غير معروف"
+
+            result.append("✅ انتهى فحص صفحة QUREO")
+            result.append(f"العنوان: {await page.title()}")
+            result.append(f"حالة الاتصال: {status}")
+            result.append(f"الرابط: {page.url}")
+
+            # فحص نص الصفحة الرئيسية
+
+            result.append("\n--- نص الصفحة الرئيسية ---")
+
+            try:
+
+                body_text = await page.locator("body").inner_text(
+                    timeout=5000
+                )
+
+                result.append(
+                    body_text[:2000] if body_text else "لا يوجد نص ظاهر"
+                )
+
+            except Exception:
+
+                result.append("تعذرت قراءة نص الصفحة")
+
+            # فحص الإطارات
+
+            result.append("\n--- الإطارات الموجودة ---")
+
+            for index, frame in enumerate(page.frames):
+
+                try:
+
+                    frame_text = await frame.locator("body").inner_text(
+                        timeout=5000
+                    )
+
+                    result.append(
+                        f"\nالإطار رقم: {index}\n"
+                        f"الرابط: {frame.url}\n"
+                        f"النص:\n"
+                        f"{frame_text[:1000] if frame_text else 'لا يوجد نص'}"
+                    )
+
+                except Exception:
+
+                    result.append(
+                        f"\nالإطار رقم {index}: تعذرت قراءة المحتوى"
+                    )
+
+            # فحص الحقول الظاهرة
+
+            result.append("\n--- حقول الإدخال ---")
 
             fields = await page.locator(
                 "input:visible, textarea:visible, select:visible"
@@ -245,84 +300,104 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 }))
             """)
 
-            buttons = await page.locator(
-                "button:visible, a:visible, [role=button]:visible"
+            if fields:
+
+                for field in fields:
+
+                    result.append(
+                        f"- {field['tag']} | "
+                        f"type: {field['type']} | "
+                        f"name: {field['name']} | "
+                        f"placeholder: {field['placeholder']}"
+                    )
+
+            else:
+
+                result.append("لم تظهر حقول إدخال.")
+
+            # فحص الأزرار والروابط
+
+            result.append("\n--- الأزرار والروابط ---")
+
+            elements = await page.locator(
+                "a:visible, button:visible, [role=button]:visible"
             ).evaluate_all("""
-                els => els.map(el =>
-                    (el.innerText || el.textContent || "").trim()
-                ).filter(x => x.length > 0).slice(0, 25)
+                els => els.map(el => ({
+                    tag: el.tagName,
+                    text: (el.innerText || el.textContent || "").trim(),
+                    href: el.getAttribute("href") || ""
+                })).filter(el => el.text.length > 0).slice(0, 30)
             """)
 
-            title = await page.title()
-            current_url = page.url
+            if elements:
+
+                for item in elements:
+
+                    result.append(
+                        f"- {item['tag']}: {item['text'][:100]} "
+                        f"| الرابط: {item['href'][:200]}"
+                    )
+
+            else:
+
+                result.append("لم تظهر أزرار أو روابط.")
 
             await browser.close()
 
-        result = (
-            "✅ انتهى فحص صفحة QUREO\n\n"
-            f"عنوان الصفحة: {title}\n"
-            f"حالة الاتصال: {status}\n"
-            f"الرابط الحالي: {current_url}\n\n"
-        )
+        # إرسال النتيجة على أجزاء
 
-        if clicked.get("clicked"):
-            result += (
-                "✅ تم الضغط على خيار التعلّم:\n"
-                f"{clicked.get('text')}\n\n"
+        message = "\n".join(result)
+
+        for i in range(0, len(message), 3500):
+
+            await update.message.reply_text(
+                message[i:i + 3500]
             )
-        else:
-            result += "⚠️ لم أجد خيار التعلّم بشكل واضح.\n"
-            result += "العناصر الظاهرة على الصفحة:\n"
-
-            for item in clicked.get("options", [])[:15]:
-                result += f"- {item['text'][:100]}\n"
-
-            result += "\nلم يتم الضغط على أي خيار عشوائيًا.\n"
-
-        result += "📌 الحقول الظاهرة:\n"
-
-        if fields:
-            for field in fields:
-                result += (
-                    f"- {field['tag']} | "
-                    f"type: {field['type']} | "
-                    f"name: {field['name']} | "
-                    f"placeholder: {field['placeholder']}\n"
-                )
-        else:
-            result += "لم تظهر حقول إدخال في الصفحة.\n"
-
-        result += "\n📌 الأزرار والروابط الظاهرة:\n"
-
-        if buttons:
-            for item in buttons:
-                result += f"- {item[:100]}\n"
-        else:
-            result += "لم تظهر أزرار أو روابط.\n"
-
-        await update.message.reply_text(result[:4000])
 
     except Exception as e:
+
         logger.exception("QUREO inspection failed")
+
         await update.message.reply_text(
             f"❌ حدث خطأ أثناء الفحص:\n{str(e)[:1500]}"
         )
 
 
+# =========================
+# MAIN
+# =========================
+
 def main():
+
     if not TOKEN:
-        raise RuntimeError("BOT_TOKEN غير موجود في متغيرات البيئة.")
+
+        raise RuntimeError(
+            "BOT_TOKEN غير موجود في متغيرات البيئة."
+        )
 
     app = Application.builder().token(TOKEN).build()
 
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("testbrowser", testbrowser))
-    app.add_handler(CommandHandler("inspect", inspect))
-    app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(
+        CommandHandler("start", start)
+    )
+
+    app.add_handler(
+        CommandHandler("testbrowser", testbrowser)
+    )
+
+    app.add_handler(
+        CommandHandler("inspect", inspect)
+    )
+
+    app.add_handler(
+        CallbackQueryHandler(button_handler)
+    )
 
     logger.info("Qureo Meta bot started")
+
     app.run_polling()
 
 
 if __name__ == "__main__":
+
     main()
