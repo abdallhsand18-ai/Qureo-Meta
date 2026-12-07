@@ -174,6 +174,8 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "جارٍ اختبار صفحة QUREO..."
     )
 
+    browser = None
+
     try:
 
         async with async_playwright() as p:
@@ -199,9 +201,7 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"الرابط الحالي: {page.url}"
             )
 
-            await browser.close()
-
-        await update.message.reply_text(result)
+            await update.message.reply_text(result)
 
     except Exception as e:
 
@@ -211,6 +211,11 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"❌ فشل اختبار المتصفح:\n{str(e)[:1500]}"
         )
 
+    finally:
+
+        if browser:
+            await browser.close()
+
 
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
@@ -218,6 +223,8 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔍 بفحص تحميل ملفات QUREO...\n"
         "انتظر حتى ينتهي الفحص."
     )
+
+    browser = None
 
     try:
 
@@ -238,7 +245,8 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             page.on("response", capture)
 
-            # أولاً: طلب مباشر للملف من بيئة الاستضافة
+            # الطلب المباشر للـ Manifest
+
             direct_result = None
 
             try:
@@ -248,7 +256,7 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     timeout=60000
                 )
 
-                direct_headers = await direct_response.all_headers()
+                direct_headers = direct_response.headers
                 direct_body = await direct_response.text()
 
                 direct_result = {
@@ -259,7 +267,13 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "server": direct_headers.get(
                         "server", "unknown"
                     ),
-                    "body": direct_body[:250].replace("\n", " ")
+                    "body": direct_body[:300].replace("\n", " "),
+                    "is_javascript": (
+                        "window.__remixManifest" in direct_body
+                        or "javascript" in direct_headers.get(
+                            "content-type", ""
+                        ).lower()
+                    )
                 }
 
             except Exception as error:
@@ -268,7 +282,8 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "error": str(error)[:300]
                 }
 
-            # ثانياً: تحميل الصفحة ومراقبة ملفات JavaScript
+            # تحميل الصفحة داخل Chromium
+
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
@@ -295,6 +310,7 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"HTTP: {direct_result['status']}",
                     f"Content-Type: {direct_result['content_type']}",
                     f"Server: {direct_result['server']}",
+                    f"JavaScript محتمل: {direct_result['is_javascript']}",
                     f"بداية المحتوى: {direct_result['body']}",
                 ])
 
@@ -314,19 +330,30 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     body = await script_response.text()
 
                     body = (
-                        body[:250]
+                        body[:300]
                         .replace("\n", " ")
                         .replace("\r", " ")
                     )
 
-                    headers = await script_response.all_headers()
+                    headers = script_response.headers
+
+                    content_type = headers.get(
+                        "content-type", "unknown"
+                    )
+
+                    is_html = (
+                        "<!DOCTYPE html" in body.upper()
+                        or "<HTML" in body.upper()
+                    )
 
                     result.extend([
-                        "\n--------------------",
+                        "",
+                        "--------------------",
                         f"الرابط: {script_response.url}",
                         f"HTTP: {script_response.status}",
-                        f"Content-Type: {headers.get('content-type', 'unknown')}",
+                        f"Content-Type: {content_type}",
                         f"Server: {headers.get('server', 'unknown')}",
+                        f"هل المحتوى HTML؟ {is_html}",
                         f"بداية المحتوى: {body}",
                     ])
 
@@ -336,15 +363,13 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         f"تعذر قراءة الاستجابة: {str(error)[:150]}"
                     )
 
-            await browser.close()
+            message = "\n".join(result)
 
-        message = "\n".join(result)
+            for i in range(0, len(message), 3500):
 
-        for i in range(0, len(message), 3500):
-
-            await update.message.reply_text(
-                message[i:i + 3500]
-            )
+                await update.message.reply_text(
+                    message[i:i + 3500]
+                )
 
     except Exception as e:
 
@@ -353,6 +378,11 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"❌ خطأ أثناء الفحص:\n{str(e)[:1000]}"
         )
+
+    finally:
+
+        if browser:
+            await browser.close()
 
 
 def main():
