@@ -22,6 +22,11 @@ TOKEN = os.getenv("BOT_TOKEN")
 QUREO = "https://me-portal.qureo.education/"
 SPX = "https://egy.app.spx-learning-square.com/login"
 
+MANIFEST_URL = (
+    "https://me-portal.qureo.education/"
+    "assets/manifest-0a4c9b4f.js"
+)
+
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -210,7 +215,7 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "🔍 بفحص استجابات ملفات QUREO...\n"
+        "🔍 بفحص تحميل ملفات QUREO...\n"
         "انتظر حتى ينتهي الفحص."
     )
 
@@ -233,6 +238,37 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             page.on("response", capture)
 
+            # أولاً: طلب مباشر للملف من بيئة الاستضافة
+            direct_result = None
+
+            try:
+
+                direct_response = await page.request.get(
+                    MANIFEST_URL,
+                    timeout=60000
+                )
+
+                direct_headers = await direct_response.all_headers()
+                direct_body = await direct_response.text()
+
+                direct_result = {
+                    "status": direct_response.status,
+                    "content_type": direct_headers.get(
+                        "content-type", "unknown"
+                    ),
+                    "server": direct_headers.get(
+                        "server", "unknown"
+                    ),
+                    "body": direct_body[:250].replace("\n", " ")
+                }
+
+            except Exception as error:
+
+                direct_result = {
+                    "error": str(error)[:300]
+                }
+
+            # ثانياً: تحميل الصفحة ومراقبة ملفات JavaScript
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
@@ -242,12 +278,34 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await page.wait_for_timeout(8000)
 
             result = [
-                "✅ تقرير فحص استجابات QUREO",
+                "✅ تقرير مقارنة تحميل QUREO",
+                "",
+                "--- الطلب المباشر من الاستضافة ---",
+            ]
+
+            if "error" in direct_result:
+
+                result.append(
+                    f"فشل الطلب المباشر: {direct_result['error']}"
+                )
+
+            else:
+
+                result.extend([
+                    f"HTTP: {direct_result['status']}",
+                    f"Content-Type: {direct_result['content_type']}",
+                    f"Server: {direct_result['server']}",
+                    f"بداية المحتوى: {direct_result['body']}",
+                ])
+
+            result.extend([
+                "",
+                "--- تحميل الصفحة داخل Chromium ---",
                 f"HTTP الصفحة: {response.status if response else 'غير معروف'}",
                 f"العنوان: {await page.title()}",
                 f"الرابط: {page.url}",
                 f"عدد استجابات Scripts: {len(script_responses)}",
-            ]
+            ])
 
             for script_response in script_responses[:10]:
 
@@ -269,7 +327,7 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         f"HTTP: {script_response.status}",
                         f"Content-Type: {headers.get('content-type', 'unknown')}",
                         f"Server: {headers.get('server', 'unknown')}",
-                        f"بداية المحتوى: {body}"
+                        f"بداية المحتوى: {body}",
                     ])
 
                 except Exception as error:
