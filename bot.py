@@ -100,7 +100,6 @@ async def open_learning_login(message):
                 )
                 return
 
-            # البحث عن زر Go to Learning Login
             learning_button = page.get_by_role(
                 "button",
                 name=re.compile(
@@ -133,7 +132,6 @@ async def open_learning_login(message):
 
             await page.wait_for_timeout(2500)
 
-            # التأكد من ظهور حقول تسجيل الدخول
             username = page.locator("#student_id")
             password = page.locator("#password")
 
@@ -556,4 +554,13 @@ def main():
     )
 
     app.add_handler(
-        CallbackQuery
+        CallbackQueryHandler(button_handler)
+    )
+
+    logger.info("Qureo Meta bot started")
+
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
