@@ -1,3 +1,4 @@
+```python
 import os
 import logging
 
@@ -219,14 +220,14 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # =====================================
-# INSPECT QUREO
+# INSPECT QUREO - JAVASCRIPT DIAGNOSTIC
 # =====================================
 
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "🔍 جارٍ فحص QUREO بعمق...\n"
-        "قد يستغرق الفحص بعض الوقت."
+        "🔍 بفحص ملفات تشغيل QUREO...\n"
+        "انتظر حتى ينتهي الفحص."
     )
 
     try:
@@ -242,24 +243,46 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 }
             )
 
-            js_errors = []
-            failed_requests = []
-            bad_responses = []
+            script_responses = []
             console_errors = []
+            failed_requests = []
+            page_errors = []
 
-            # أخطاء JavaScript
+            # تسجيل استجابات ملفات JavaScript
 
             page.on(
-                "pageerror",
-                lambda error: js_errors.append(str(error)[:300])
+                "response",
+                lambda response: script_responses.append({
+                    "url": response.url,
+                    "status": response.status,
+                    "type": response.request.resource_type,
+                    "content_type": response.headers.get(
+                        "content-type",
+                        "unknown"
+                    )
+                })
+                if response.request.resource_type == "script"
+                else None
             )
 
             # أخطاء Console
 
             page.on(
                 "console",
-                lambda msg: console_errors.append(msg.text[:300])
-                if msg.type == "error" else None
+                lambda msg: console_errors.append(
+                    msg.text[:400]
+                )
+                if msg.type == "error"
+                else None
+            )
+
+            # أخطاء JavaScript
+
+            page.on(
+                "pageerror",
+                lambda error: page_errors.append(
+                    str(error)[:400]
+                )
             )
 
             # الطلبات الفاشلة
@@ -267,220 +290,101 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
             page.on(
                 "requestfailed",
                 lambda request: failed_requests.append(
-                    f"{request.method} {request.url[:200]} "
+                    f"{request.method} {request.url[:250]} "
                     f"| {request.failure}"
                 )
-            )
-
-            # استجابات HTTP غير الناجحة
-
-            page.on(
-                "response",
-                lambda response: bad_responses.append(
-                    f"{response.status} {response.url[:200]}"
-                )
-                if response.status >= 400 else None
             )
 
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
-                timeout=60000,
+                timeout=60000
             )
 
-            # انتظار تشغيل الموقع
+            await page.wait_for_timeout(10000)
 
-            await page.wait_for_timeout(15000)
+            html = await page.content()
 
-            status = response.status if response else "غير معروف"
-
-            # معلومات الصفحة
-
-            info = await page.evaluate("""
-                () => {
-
-                    const scripts = Array.from(
-                        document.scripts
-                    ).map(s => s.src || "Inline JavaScript");
-
-                    const styles = Array.from(
-                        document.querySelectorAll(
-                            'link[rel="stylesheet"]'
-                        )
-                    ).map(s => s.href);
-
-                    const frames = Array.from(
-                        document.querySelectorAll("iframe")
-                    ).map(f => ({
-                        src: f.src,
-                        title: f.title
-                    }));
-
-                    const elements = Array.from(
-                        document.querySelectorAll(
-                            'a, button, [role="button"]'
-                        )
-                    ).map(el => ({
-                        tag: el.tagName,
-                        text: (
-                            el.innerText ||
-                            el.textContent ||
-                            ""
-                        ).trim().slice(0, 150),
-                        href: el.getAttribute("href") || ""
-                    })).slice(0, 30);
-
-                    const learningOptions = Array.from(
-                        document.querySelectorAll(
-                            'a, button, [role="button"], div, span'
-                        )
-                    ).map(el => ({
-                        text: (
-                            el.innerText ||
-                            el.textContent ||
-                            ""
-                        ).replace(/\\\\s+/g, " ").trim(),
-                        tag: el.tagName
-                    })).filter(el =>
-                        /التعلّم|التعلم|تعلم|learning/i.test(el.text) &&
-                        !/spx|سبريكس/i.test(el.text) &&
-                        el.text.length > 0 &&
-                        el.text.length < 250
-                    ).slice(0, 15);
-
-                    return {
-                        title: document.title,
-                        url: location.href,
-                        readyState: document.readyState,
-                        bodyText: document.body?.innerText || "",
-                        bodyLength: document.body?.innerHTML.length || 0,
-                        htmlLength: document.documentElement?.innerHTML.length || 0,
-                        scripts,
-                        styles,
-                        frames,
-                        elements,
-                        learningOptions,
-                        userAgent: navigator.userAgent
-                    };
-                }
+            scripts = await page.locator(
+                "script"
+            ).evaluate_all("""
+                els => els.map(el => ({
+                    src: el.src || "inline",
+                    type: el.type || "classic"
+                }))
             """)
 
-            # فحص الإطارات
-
-            frame_results = []
-
-            for index, frame in enumerate(page.frames):
-
-                try:
-
-                    frame_text = await frame.locator(
-                        "body"
-                    ).inner_text(timeout=5000)
-
-                    frame_results.append(
-                        f"الإطار {index}\n"
-                        f"الرابط: {frame.url}\n"
-                        f"النص: {frame_text[:800] or 'فارغ'}"
-                    )
-
-                except Exception as e:
-
-                    frame_results.append(
-                        f"الإطار {index}: {str(e)[:200]}"
-                    )
-
-            # إنشاء التقرير
-
-            result = []
-
-            result.append("✅ تقرير فحص QUREO")
-            result.append(f"HTTP: {status}")
-            result.append(f"العنوان: {info['title']}")
-            result.append(f"الرابط: {info['url']}")
-            result.append(f"حالة التحميل: {info['readyState']}")
-
-            result.append(
-                f"حجم HTML: {info['htmlLength']}"
+            status = (
+                response.status
+                if response
+                else "غير معروف"
             )
 
+            result = [
+                "✅ تقرير تشخيص QUREO",
+                f"HTTP: {status}",
+                f"العنوان: {await page.title()}",
+                f"الرابط: {page.url}",
+                f"حجم HTML: {len(html)}",
+                "\n--- ملفات Script الموجودة ---"
+            ]
+
+            for item in scripts[:20]:
+
+                result.append(
+                    f"النوع: {item['type']}\n"
+                    f"المصدر: {item['src'][:300]}"
+                )
+
             result.append(
-                f"حجم محتوى BODY: {info['bodyLength']}"
+                "\n--- استجابات ملفات JavaScript ---"
             )
 
-            result.append("\n--- نص الصفحة ---")
+            if script_responses:
 
-            result.append(
-                info["bodyText"][:1000] or "لا يوجد نص ظاهر"
-            )
-
-            result.append("\n--- خيارات التعلّم المحتملة ---")
-
-            if info["learningOptions"]:
-
-                for item in info["learningOptions"]:
+                for item in script_responses[:30]:
 
                     result.append(
-                        f"- {item['tag']}: {item['text']}"
+                        f"HTTP: {item['status']}\n"
+                        f"نوع الطلب: {item['type']}\n"
+                        f"Content-Type: {item['content_type']}\n"
+                        f"الرابط: {item['url'][:300]}\n"
                     )
 
             else:
 
                 result.append(
-                    "لم يتم العثور على خيار التعلّم."
+                    "لم يتم تسجيل استجابات JavaScript."
                 )
 
-            result.append("\n--- ملفات JavaScript ---")
-
-            for script in info["scripts"][:15]:
-
-                result.append(f"- {script[:200]}")
-
-            result.append("\n--- ملفات CSS ---")
-
-            for style in info["styles"][:10]:
-
-                result.append(f"- {style[:200]}")
-
-            result.append("\n--- الإطارات ---")
-
-            result.extend(frame_results[:10])
-
-            result.append("\n--- العناصر التفاعلية ---")
-
-            for item in info["elements"]:
-
-                result.append(
-                    f"- {item['tag']}: {item['text'][:100]} "
-                    f"| {item['href'][:120]}"
-                )
-
-            result.append("\n--- أخطاء JavaScript ---")
-
-            result.extend(
-                js_errors[:10] or ["لا توجد أخطاء مسجلة"]
+            result.append(
+                "\n--- أخطاء JavaScript ---"
             )
 
-            result.append("\n--- أخطاء Console ---")
-
             result.extend(
-                console_errors[:10] or ["لا توجد أخطاء مسجلة"]
+                page_errors[:15]
+                or ["لا توجد أخطاء JavaScript مسجلة."]
             )
 
-            result.append("\n--- الطلبات الفاشلة ---")
-
-            result.extend(
-                failed_requests[:10] or ["لا توجد طلبات فاشلة"]
+            result.append(
+                "\n--- أخطاء Console ---"
             )
 
-            result.append("\n--- استجابات HTTP الفاشلة ---")
+            result.extend(
+                console_errors[:15]
+                or ["لا توجد أخطاء Console."]
+            )
+
+            result.append(
+                "\n--- الطلبات الفاشلة ---"
+            )
 
             result.extend(
-                bad_responses[:10] or ["لا توجد استجابات فاشلة"]
+                failed_requests[:15]
+                or ["لا توجد طلبات فاشلة."]
             )
 
             await browser.close()
-
-        # إرسال التقرير
 
         message = "\n".join(result)
 
@@ -492,10 +396,12 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except Exception as e:
 
-        logger.exception("QUREO inspection failed")
+        logger.exception(
+            "QUREO diagnostic failed"
+        )
 
         await update.message.reply_text(
-            f"❌ حدث خطأ أثناء الفحص:\n{str(e)[:1500]}"
+            f"❌ حدث خطأ أثناء الفحص:\n{str(e)[:1000]}"
         )
 
 
@@ -529,7 +435,9 @@ def main():
         CallbackQueryHandler(button_handler)
     )
 
-    logger.info("Qureo Meta bot started")
+    logger.info(
+        "Qureo Meta bot started"
+    )
 
     app.run_polling()
 
