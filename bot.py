@@ -31,9 +31,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# =========================
+# =====================================
 # START
-# =========================
+# =====================================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
@@ -56,9 +56,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# =========================
+# =====================================
 # BUTTON HANDLER
-# =========================
+# =====================================
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
@@ -149,18 +149,30 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     url=SPX
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    "فحص QUREO",
+                    callback_data="inspect_qureo"
+                )
+            ],
         ]
 
         await query.edit_message_text(
             "تم اختيار الكورس بنجاح ✅\n\n"
-            "لفحص صفحة QUREO استخدم الأمر /inspect",
+            "يمكنك فحص صفحة QUREO من هنا:",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
+    elif data == "inspect_qureo":
 
-# =========================
+        await query.message.reply_text(
+            "استخدم الأمر /inspect لفحص الموقع."
+        )
+
+
+# =====================================
 # TEST BROWSER
-# =========================
+# =====================================
 
 async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
@@ -182,7 +194,7 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 timeout=60000,
             )
 
-            await page.wait_for_timeout(3000)
+            await page.wait_for_timeout(5000)
 
             status = response.status if response else "غير معروف"
 
@@ -206,14 +218,15 @@ async def testbrowser(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-# =========================
+# =====================================
 # INSPECT QUREO
-# =========================
+# =====================================
 
 async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
-        "جارٍ فحص صفحة QUREO والإطارات..."
+        "🔍 جارٍ فحص QUREO بعمق...\n"
+        "قد يستغرق الفحص بعض الوقت."
     )
 
     try:
@@ -222,7 +235,52 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             browser = await p.chromium.launch(headless=True)
 
-            page = await browser.new_page()
+            page = await browser.new_page(
+                viewport={
+                    "width": 1365,
+                    "height": 900
+                }
+            )
+
+            js_errors = []
+            failed_requests = []
+            bad_responses = []
+            console_errors = []
+
+            # أخطاء JavaScript
+
+            page.on(
+                "pageerror",
+                lambda error: js_errors.append(str(error)[:300])
+            )
+
+            # أخطاء Console
+
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text[:300])
+                if msg.type == "error" else None
+            )
+
+            # الطلبات الفاشلة
+
+            page.on(
+                "requestfailed",
+                lambda request: failed_requests.append(
+                    f"{request.method} {request.url[:200]} "
+                    f"| {request.failure}"
+                )
+            )
+
+            # استجابات HTTP غير الناجحة
+
+            page.on(
+                "response",
+                lambda response: bad_responses.append(
+                    f"{response.status} {response.url[:200]}"
+                )
+                if response.status >= 400 else None
+            )
 
             response = await page.goto(
                 QUREO,
@@ -230,121 +288,199 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 timeout=60000,
             )
 
-            await page.wait_for_timeout(7000)
+            # انتظار تشغيل الموقع
 
-            result = []
+            await page.wait_for_timeout(15000)
 
             status = response.status if response else "غير معروف"
 
-            result.append("✅ انتهى فحص صفحة QUREO")
-            result.append(f"العنوان: {await page.title()}")
-            result.append(f"حالة الاتصال: {status}")
-            result.append(f"الرابط: {page.url}")
+            # معلومات الصفحة
 
-            # فحص نص الصفحة الرئيسية
+            info = await page.evaluate("""
+                () => {
 
-            result.append("\n--- نص الصفحة الرئيسية ---")
+                    const scripts = Array.from(
+                        document.scripts
+                    ).map(s => s.src || "Inline JavaScript");
 
-            try:
+                    const styles = Array.from(
+                        document.querySelectorAll(
+                            'link[rel="stylesheet"]'
+                        )
+                    ).map(s => s.href);
 
-                body_text = await page.locator("body").inner_text(
-                    timeout=5000
-                )
+                    const frames = Array.from(
+                        document.querySelectorAll("iframe")
+                    ).map(f => ({
+                        src: f.src,
+                        title: f.title
+                    }));
 
-                result.append(
-                    body_text[:2000] if body_text else "لا يوجد نص ظاهر"
-                )
+                    const elements = Array.from(
+                        document.querySelectorAll(
+                            'a, button, [role="button"]'
+                        )
+                    ).map(el => ({
+                        tag: el.tagName,
+                        text: (
+                            el.innerText ||
+                            el.textContent ||
+                            ""
+                        ).trim().slice(0, 150),
+                        href: el.getAttribute("href") || ""
+                    })).slice(0, 30);
 
-            except Exception:
+                    const learningOptions = Array.from(
+                        document.querySelectorAll(
+                            'a, button, [role="button"], div, span'
+                        )
+                    ).map(el => ({
+                        text: (
+                            el.innerText ||
+                            el.textContent ||
+                            ""
+                        ).replace(/\\\\s+/g, " ").trim(),
+                        tag: el.tagName
+                    })).filter(el =>
+                        /التعلّم|التعلم|تعلم|learning/i.test(el.text) &&
+                        !/spx|سبريكس/i.test(el.text) &&
+                        el.text.length > 0 &&
+                        el.text.length < 250
+                    ).slice(0, 15);
 
-                result.append("تعذرت قراءة نص الصفحة")
+                    return {
+                        title: document.title,
+                        url: location.href,
+                        readyState: document.readyState,
+                        bodyText: document.body?.innerText || "",
+                        bodyLength: document.body?.innerHTML.length || 0,
+                        htmlLength: document.documentElement?.innerHTML.length || 0,
+                        scripts,
+                        styles,
+                        frames,
+                        elements,
+                        learningOptions,
+                        userAgent: navigator.userAgent
+                    };
+                }
+            """)
 
             # فحص الإطارات
 
-            result.append("\n--- الإطارات الموجودة ---")
+            frame_results = []
 
             for index, frame in enumerate(page.frames):
 
                 try:
 
-                    frame_text = await frame.locator("body").inner_text(
-                        timeout=5000
-                    )
+                    frame_text = await frame.locator(
+                        "body"
+                    ).inner_text(timeout=5000)
 
-                    result.append(
-                        f"\nالإطار رقم: {index}\n"
+                    frame_results.append(
+                        f"الإطار {index}\n"
                         f"الرابط: {frame.url}\n"
-                        f"النص:\n"
-                        f"{frame_text[:1000] if frame_text else 'لا يوجد نص'}"
+                        f"النص: {frame_text[:800] or 'فارغ'}"
                     )
 
-                except Exception:
+                except Exception as e:
 
-                    result.append(
-                        f"\nالإطار رقم {index}: تعذرت قراءة المحتوى"
+                    frame_results.append(
+                        f"الإطار {index}: {str(e)[:200]}"
                     )
 
-            # فحص الحقول الظاهرة
+            # إنشاء التقرير
 
-            result.append("\n--- حقول الإدخال ---")
+            result = []
 
-            fields = await page.locator(
-                "input:visible, textarea:visible, select:visible"
-            ).evaluate_all("""
-                els => els.map(el => ({
-                    tag: el.tagName,
-                    type: el.getAttribute("type") || "",
-                    name: el.getAttribute("name") || "",
-                    placeholder: el.getAttribute("placeholder") || "",
-                    label: el.getAttribute("aria-label") || ""
-                }))
-            """)
+            result.append("✅ تقرير فحص QUREO")
+            result.append(f"HTTP: {status}")
+            result.append(f"العنوان: {info['title']}")
+            result.append(f"الرابط: {info['url']}")
+            result.append(f"حالة التحميل: {info['readyState']}")
 
-            if fields:
+            result.append(
+                f"حجم HTML: {info['htmlLength']}"
+            )
 
-                for field in fields:
+            result.append(
+                f"حجم محتوى BODY: {info['bodyLength']}"
+            )
+
+            result.append("\n--- نص الصفحة ---")
+
+            result.append(
+                info["bodyText"][:1000] or "لا يوجد نص ظاهر"
+            )
+
+            result.append("\n--- خيارات التعلّم المحتملة ---")
+
+            if info["learningOptions"]:
+
+                for item in info["learningOptions"]:
 
                     result.append(
-                        f"- {field['tag']} | "
-                        f"type: {field['type']} | "
-                        f"name: {field['name']} | "
-                        f"placeholder: {field['placeholder']}"
+                        f"- {item['tag']}: {item['text']}"
                     )
 
             else:
 
-                result.append("لم تظهر حقول إدخال.")
+                result.append(
+                    "لم يتم العثور على خيار التعلّم."
+                )
 
-            # فحص الأزرار والروابط
+            result.append("\n--- ملفات JavaScript ---")
 
-            result.append("\n--- الأزرار والروابط ---")
+            for script in info["scripts"][:15]:
 
-            elements = await page.locator(
-                "a:visible, button:visible, [role=button]:visible"
-            ).evaluate_all("""
-                els => els.map(el => ({
-                    tag: el.tagName,
-                    text: (el.innerText || el.textContent || "").trim(),
-                    href: el.getAttribute("href") || ""
-                })).filter(el => el.text.length > 0).slice(0, 30)
-            """)
+                result.append(f"- {script[:200]}")
 
-            if elements:
+            result.append("\n--- ملفات CSS ---")
 
-                for item in elements:
+            for style in info["styles"][:10]:
 
-                    result.append(
-                        f"- {item['tag']}: {item['text'][:100]} "
-                        f"| الرابط: {item['href'][:200]}"
-                    )
+                result.append(f"- {style[:200]}")
 
-            else:
+            result.append("\n--- الإطارات ---")
 
-                result.append("لم تظهر أزرار أو روابط.")
+            result.extend(frame_results[:10])
+
+            result.append("\n--- العناصر التفاعلية ---")
+
+            for item in info["elements"]:
+
+                result.append(
+                    f"- {item['tag']}: {item['text'][:100]} "
+                    f"| {item['href'][:120]}"
+                )
+
+            result.append("\n--- أخطاء JavaScript ---")
+
+            result.extend(
+                js_errors[:10] or ["لا توجد أخطاء مسجلة"]
+            )
+
+            result.append("\n--- أخطاء Console ---")
+
+            result.extend(
+                console_errors[:10] or ["لا توجد أخطاء مسجلة"]
+            )
+
+            result.append("\n--- الطلبات الفاشلة ---")
+
+            result.extend(
+                failed_requests[:10] or ["لا توجد طلبات فاشلة"]
+            )
+
+            result.append("\n--- استجابات HTTP الفاشلة ---")
+
+            result.extend(
+                bad_responses[:10] or ["لا توجد استجابات فاشلة"]
+            )
 
             await browser.close()
 
-        # إرسال النتيجة على أجزاء
+        # إرسال التقرير
 
         message = "\n".join(result)
 
@@ -363,9 +499,9 @@ async def inspect(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-# =========================
+# =====================================
 # MAIN
-# =========================
+# =====================================
 
 def main():
 
