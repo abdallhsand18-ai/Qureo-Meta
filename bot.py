@@ -29,6 +29,12 @@ MANIFEST_URL = (
     "assets/manifest-0a4c9b4f.js"
 )
 
+ANDROID_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 10; K) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Mobile Safari/537.36"
+)
+
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -73,9 +79,7 @@ async def open_learning_login(message):
 
         async with async_playwright() as p:
 
-            browser = await p.chromium.launch(
-                headless=True
-            )
+            browser = await p.chromium.launch(headless=True)
 
             page = await browser.new_page(
                 viewport={
@@ -126,9 +130,7 @@ async def open_learning_login(message):
                 )
                 return
 
-            await learning_button.first.click(
-                timeout=15000
-            )
+            await learning_button.first.click(timeout=15000)
 
             await page.wait_for_timeout(2500)
 
@@ -317,9 +319,7 @@ async def testbrowser(
 
         async with async_playwright() as p:
 
-            browser = await p.chromium.launch(
-                headless=True
-            )
+            browser = await p.chromium.launch(headless=True)
 
             page = await browser.new_page()
 
@@ -366,150 +366,135 @@ async def inspect(
 ):
 
     await update.message.reply_text(
-        "🔍 بفحص تحميل ملفات QUREO...\n"
+        "🔍 بفحص ملف JavaScript بطريقتين...\n"
+        "1- Chromium العادي.\n"
+        "2- Chromium باستخدام User-Agent أندرويد.\n\n"
         "انتظر حتى ينتهي الفحص."
     )
 
     browser = None
+    contexts = []
 
     try:
 
         async with async_playwright() as p:
 
-            browser = await p.chromium.launch(
-                headless=True
-            )
+            browser = await p.chromium.launch(headless=True)
 
-            page = await browser.new_page(
+            results = []
+
+            # الاختبار الأول: Chromium الافتراضي
+            default_context = await browser.new_context()
+            contexts.append(default_context)
+
+            default_page = await default_context.new_page()
+
+            # الاختبار الثاني: User-Agent أندرويد
+            android_context = await browser.new_context(
+                user_agent=ANDROID_USER_AGENT,
                 viewport={
-                    "width": 1365,
-                    "height": 900
-                }
+                    "width": 412,
+                    "height": 915
+                },
+                is_mobile=True,
+                has_touch=True,
             )
 
-            script_responses = []
+            contexts.append(android_context)
 
-            async def capture(response):
+            android_page = await android_context.new_page()
 
-                if response.request.resource_type == "script":
-                    script_responses.append(response)
-
-            page.on("response", capture)
-
-            direct_result = None
-
-            try:
-
-                direct_response = await page.request.get(
-                    MANIFEST_URL,
-                    timeout=60000
-                )
-
-                # التصحيح: APIResponse يستخدم headers كخاصية
-                direct_headers = direct_response.headers
-
-                direct_body = await direct_response.text()
-
-                direct_result = {
-                    "status": direct_response.status,
-                    "content_type": direct_headers.get(
-                        "content-type",
-                        "unknown"
-                    ),
-                    "server": direct_headers.get(
-                        "server",
-                        "unknown"
-                    ),
-                    "body": direct_body[:250].replace(
-                        "\n",
-                        " "
-                    )
-                }
-
-            except Exception as error:
-
-                direct_result = {
-                    "error": str(error)[:300]
-                }
-
-            response = await page.goto(
-                QUREO,
-                wait_until="domcontentloaded",
-                timeout=60000
-            )
-
-            await page.wait_for_timeout(8000)
-
-            result = [
-                "✅ تقرير فحص QUREO",
-                "",
-                "--- الطلب المباشر ---",
+            tests = [
+                ("Chromium العادي", default_page),
+                ("User-Agent أندرويد", android_page),
             ]
 
-            if "error" in direct_result:
-
-                result.append(
-                    f"فشل الطلب المباشر: {direct_result['error']}"
-                )
-
-            else:
-
-                result.extend([
-                    f"HTTP: {direct_result['status']}",
-                    f"Content-Type: {direct_result['content_type']}",
-                    f"Server: {direct_result['server']}",
-                    f"بداية المحتوى: {direct_result['body']}",
-                ])
-
-            result.extend([
-                "",
-                "--- Chromium ---",
-                f"HTTP الصفحة: "
-                f"{response.status if response else 'غير معروف'}",
-                f"العنوان: {await page.title()}",
-                f"الرابط: {page.url}",
-                f"عدد استجابات Scripts: {len(script_responses)}",
-            ])
-
-            for script_response in script_responses[:10]:
+            for test_name, page in tests:
 
                 try:
 
-                    body = await script_response.text()
-
-                    body = (
-                        body[:250]
-                        .replace("\n", " ")
-                        .replace("\r", " ")
+                    response = await page.goto(
+                        MANIFEST_URL,
+                        wait_until="domcontentloaded",
+                        timeout=60000,
                     )
 
-                    headers = (
-                        await script_response.all_headers()
-                    )
+                    if response:
 
-                    result.extend([
-                        "\n--------------------",
-                        f"الرابط: {script_response.url}",
-                        f"HTTP: {script_response.status}",
-                        f"Content-Type: "
-                        f"{headers.get('content-type', 'unknown')}",
-                        f"Server: "
-                        f"{headers.get('server', 'unknown')}",
-                        f"بداية المحتوى: {body}",
-                    ])
+                        headers = await response.all_headers()
+                        body = await response.text()
+
+                        results.extend([
+                            "",
+                            f"===== {test_name} =====",
+                            f"HTTP: {response.status}",
+                            f"Content-Type: "
+                            f"{headers.get('content-type', 'unknown')}",
+                            f"Server: "
+                            f"{headers.get('server', 'unknown')}",
+                            f"بداية المحتوى: "
+                            f"{body[:350].replace(chr(10), ' ')}",
+                        ])
+
+                    else:
+
+                        results.extend([
+                            "",
+                            f"===== {test_name} =====",
+                            "لم يتم الحصول على استجابة."
+                        ])
 
                 except Exception as error:
 
-                    result.append(
-                        f"تعذر قراءة الاستجابة: {str(error)[:150]}"
-                    )
+                    results.extend([
+                        "",
+                        f"===== {test_name} =====",
+                        f"خطأ: {str(error)[:300]}"
+                    ])
 
-            report = "\n".join(result)
+            # اختبار الصفحة الرئيسية في Chromium العادي
+            try:
 
-            for i in range(0, len(report), 3500):
+                home_response = await default_page.goto(
+                    QUREO,
+                    wait_until="domcontentloaded",
+                    timeout=60000,
+                )
+
+                await default_page.wait_for_timeout(5000)
+
+                results.extend([
+                    "",
+                    "===== الصفحة الرئيسية =====",
+                    f"HTTP: "
+                    f"{home_response.status if home_response else 'غير معروف'}",
+                    f"العنوان: {await default_page.title()}",
+                    f"الرابط: {default_page.url}",
+                ])
+
+            except Exception as error:
+
+                results.append(
+                    f"خطأ الصفحة الرئيسية: {str(error)[:300]}"
+                )
+
+            # النتيجة النهائية
+            report = [
+                "✅ تقرير مقارنة QUREO",
+                *results,
+                "",
+                "===== تفسير مبدئي =====",
+                "إذا كان الاختباران يرجعان text/html، "
+                "فالمشكلة ليست بسبب User-Agent على الأرجح.",
+                "إذا اختلفت النتيجتان، سنفحص سبب الاختلاف."
+            ]
+
+            full_report = "\n".join(report)
+
+            for i in range(0, len(full_report), 3500):
 
                 await update.message.reply_text(
-                    report[i:i + 3500]
+                    full_report[i:i + 3500]
                 )
 
     except Exception as e:
@@ -521,6 +506,13 @@ async def inspect(
         )
 
     finally:
+
+        for context_item in contexts:
+
+            try:
+                await context_item.close()
+            except Exception:
+                pass
 
         if browser:
             await browser.close()
