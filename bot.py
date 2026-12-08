@@ -41,6 +41,10 @@ logging.basicConfig(
     level=logging.INFO,
 )
 
+# تقليل ظهور روابط طلبات تيليجرام التي قد تحتوي على التوكن في السجلات
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("telegram").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 
