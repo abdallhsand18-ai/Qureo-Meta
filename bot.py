@@ -48,29 +48,20 @@ logger = logging.getLogger(__name__)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
     keyboard = [
         [
-            InlineKeyboardButton(
-                "حكومي عربي 🇪🇬",
-                callback_data="school_ar"
-            ),
-            InlineKeyboardButton(
-                "لغات 🌍",
-                callback_data="school_en"
-            ),
+            InlineKeyboardButton("حكومي عربي 🇪🇬", callback_data="school_ar"),
+            InlineKeyboardButton("لغات 🌍", callback_data="school_en"),
         ]
     ]
 
     await update.message.reply_text(
-        "أهلاً بك في Qureo Meta 🤖\n\n"
-        "اختر نوع المدرسة:",
+        "أهلاً بك في Qureo Meta 🤖\n\nاختر نوع المدرسة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
 
 async def open_learning_login(message):
-
     await message.reply_text(
         "🌐 جاري فتح متصفح QUREO...\n"
         "والبحث عن زر تسجيل الدخول للتعلّم."
@@ -79,21 +70,18 @@ async def open_learning_login(message):
     browser = None
 
     try:
-
         async with async_playwright() as p:
-
             browser = await p.chromium.launch(headless=True)
 
             page = await browser.new_page(
-                viewport={
-                    "width": 1365,
-                    "height": 900
-                },
+                viewport={"width": 1365, "height": 900},
                 locale="en-US",
+                user_agent=ANDROID_USER_AGENT,
             )
 
+            # نفتح الصفحة الرئيسية أولاً للبحث عن زر التعلم
             response = await page.goto(
-                QUREO_LOGIN,
+                QUREO,
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
@@ -101,29 +89,29 @@ async def open_learning_login(message):
             await page.wait_for_timeout(5000)
 
             if response and response.status != 200:
-
                 await message.reply_text(
                     f"❌ الموقع رجع HTTP {response.status}"
                 )
                 return
 
+            # البحث عن الزر بالإنجليزية أو العربية
             learning_button = page.get_by_role(
                 "button",
                 name=re.compile(
-                    "Go to Learning Login",
-                    re.IGNORECASE
-                )
+                    r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
+                    re.IGNORECASE,
+                ),
             )
 
             if await learning_button.count() == 0:
-
                 learning_button = page.get_by_text(
-                    "Go to Learning Login",
-                    exact=False
+                    re.compile(
+                        r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
+                        re.IGNORECASE,
+                    )
                 )
 
             if await learning_button.count() == 0:
-
                 await message.reply_text(
                     "❌ لم أجد زر Go to Learning Login.\n\n"
                     f"عنوان الصفحة: {await page.title()}\n"
@@ -134,8 +122,7 @@ async def open_learning_login(message):
                 return
 
             await learning_button.first.click(timeout=15000)
-
-            await page.wait_for_timeout(2500)
+            await page.wait_for_timeout(3000)
 
             username = page.locator("#student_id")
             password = page.locator("#password")
@@ -144,7 +131,6 @@ async def open_learning_login(message):
             password_found = await password.count() > 0
 
             if username_found and password_found:
-
                 await message.reply_text(
                     "✅ نجح فتح تسجيل الدخول للتعلّم!\n\n"
                     "✅ تم الضغط على Go to Learning Login.\n"
@@ -153,9 +139,7 @@ async def open_learning_login(message):
                     "الخطوة دي نجحت، ولسه تسجيل الدخول "
                     "نفسه لم يتم تنفيذه."
                 )
-
             else:
-
                 await message.reply_text(
                     "⚠️ تم الضغط على الزر، لكن لم أجد "
                     "حقول تسجيل الدخول.\n\n"
@@ -167,52 +151,40 @@ async def open_learning_login(message):
                 )
 
     except Exception as e:
-
         logger.exception("Learning login failed")
-
         await message.reply_text(
             "❌ حصل خطأ أثناء فتح صفحة تسجيل الدخول:\n\n"
             f"{str(e)[:1200]}"
         )
 
     finally:
-
         if browser:
             await browser.close()
 
 
 async def learning_login_command(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
 ):
-
     await open_learning_login(update.message)
 
 
 async def button_handler(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
 ):
-
     query = update.callback_query
     await query.answer()
 
     data = query.data
 
     if data.startswith("school_"):
-
         context.user_data["school"] = data
 
         keyboard = [
             [
-                InlineKeyboardButton(
-                    "أولى ثانوي",
-                    callback_data="grade_1"
-                ),
-                InlineKeyboardButton(
-                    "تانية ثانوي",
-                    callback_data="grade_2"
-                ),
+                InlineKeyboardButton("أولى ثانوي", callback_data="grade_1"),
+                InlineKeyboardButton("تانية ثانوي", callback_data="grade_2"),
             ]
         ]
 
@@ -222,39 +194,35 @@ async def button_handler(
         )
 
     elif data.startswith("grade_"):
-
         context.user_data["grade"] = data
 
         if data == "grade_1":
-
             courses = [
                 [
                     InlineKeyboardButton(
                         "JavaScript - 42 فصل",
-                        callback_data="course_js1"
+                        callback_data="course_js1",
                     )
                 ]
             ]
-
         else:
-
             courses = [
                 [
                     InlineKeyboardButton(
                         "JavaScript - 54 فصل",
-                        callback_data="course_js2"
+                        callback_data="course_js2",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         "Python - 25 فصل",
-                        callback_data="course_py"
+                        callback_data="course_py",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         "الثقافة المالية - 134 درس",
-                        callback_data="course_finance"
+                        callback_data="course_finance",
                     )
                 ],
             ]
@@ -265,26 +233,22 @@ async def button_handler(
         )
 
     elif data.startswith("course_"):
-
         context.user_data["course"] = data
 
         keyboard = [
             [
                 InlineKeyboardButton(
                     "تسجيل الدخول للتعلّم 📚",
-                    callback_data="open_learning"
+                    callback_data="open_learning",
                 )
             ],
             [
-                InlineKeyboardButton(
-                    "فتح SPX",
-                    url=SPX
-                )
+                InlineKeyboardButton("فتح SPX", url=SPX)
             ],
             [
                 InlineKeyboardButton(
                     "فحص QUREO",
-                    callback_data="inspect_qureo"
+                    callback_data="inspect_qureo",
                 )
             ],
         ]
@@ -297,11 +261,9 @@ async def button_handler(
         )
 
     elif data == "open_learning":
-
         await open_learning_login(query.message)
 
     elif data == "inspect_qureo":
-
         await query.message.reply_text(
             "استخدم الأمر /inspect لفحص الموقع."
         )
@@ -309,9 +271,8 @@ async def button_handler(
 
 async def testbrowser(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
 ):
-
     await update.message.reply_text(
         "جارٍ اختبار صفحة QUREO..."
     )
@@ -319,11 +280,8 @@ async def testbrowser(
     browser = None
 
     try:
-
         async with async_playwright() as p:
-
             browser = await p.chromium.launch(headless=True)
-
             page = await browser.new_page()
 
             response = await page.goto(
@@ -334,11 +292,7 @@ async def testbrowser(
 
             await page.wait_for_timeout(5000)
 
-            status = (
-                response.status
-                if response
-                else "غير معروف"
-            )
+            status = response.status if response else "غير معروف"
 
             result = (
                 "✅ انتهى اختبار صفحة QUREO\n\n"
@@ -350,24 +304,20 @@ async def testbrowser(
             await update.message.reply_text(result)
 
     except Exception as e:
-
         logger.exception("Browser test failed")
-
         await update.message.reply_text(
             f"❌ فشل اختبار المتصفح:\n{str(e)[:1500]}"
         )
 
     finally:
-
         if browser:
             await browser.close()
 
 
 async def inspect(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
 ):
-
     await update.message.reply_text(
         "🔍 بفحص استجابة ملف JavaScript بطلبَي GET وHEAD..."
     )
@@ -375,25 +325,20 @@ async def inspect(
     browser = None
 
     try:
-
         async with async_playwright() as p:
-
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
 
             results = []
 
             async def check_asset(method):
-
                 try:
-
                     response = await page.request.fetch(
                         MANIFEST_URL,
                         method=method,
                         timeout=30000,
                     )
 
-                    # التصحيح: استخدام headers بدل all_headers()
                     headers = response.headers
 
                     if method == "GET":
@@ -417,7 +362,6 @@ async def inspect(
                     ])
 
                 except Exception as error:
-
                     results.extend([
                         "",
                         f"===== طلب {method} =====",
@@ -428,7 +372,6 @@ async def inspect(
             await check_asset("HEAD")
 
             try:
-
                 home_response = await page.goto(
                     QUREO,
                     wait_until="domcontentloaded",
@@ -447,7 +390,6 @@ async def inspect(
                 ])
 
             except Exception as error:
-
                 results.extend([
                     "",
                     "===== الصفحة الرئيسية =====",
@@ -467,57 +409,38 @@ async def inspect(
             full_report = "\n".join(report)
 
             for i in range(0, len(full_report), 3500):
-
                 await update.message.reply_text(
                     full_report[i:i + 3500]
                 )
 
     except Exception as e:
-
         logger.exception("QUREO inspection failed")
-
         await update.message.reply_text(
             f"❌ خطأ أثناء الفحص:\n{str(e)[:1000]}"
         )
 
     finally:
-
         if browser:
             await browser.close()
 
 
 def main():
-
     if not TOKEN:
-
         raise RuntimeError(
             "BOT_TOKEN غير موجود في متغيرات البيئة."
         )
 
     app = Application.builder().token(TOKEN).build()
 
-    app.add_handler(
-        CommandHandler("start", start)
-    )
-
-    app.add_handler(
-        CommandHandler("testbrowser", testbrowser)
-    )
-
-    app.add_handler(
-        CommandHandler("inspect", inspect)
-    )
-
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("testbrowser", testbrowser))
+    app.add_handler(CommandHandler("inspect", inspect))
     app.add_handler(
         CommandHandler("learning_login", learning_login_command)
     )
-
-    app.add_handler(
-        CallbackQueryHandler(button_handler)
-    )
+    app.add_handler(CallbackQueryHandler(button_handler))
 
     logger.info("Qureo Meta bot started")
-
     app.run_polling()
 
 
