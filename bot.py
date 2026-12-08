@@ -405,9 +405,8 @@ async def inspect(
                     timeout=60000
                 )
 
-                direct_headers = (
-                    await direct_response.all_headers()
-                )
+                # التصحيح: APIResponse يستخدم headers كخاصية
+                direct_headers = direct_response.headers
 
                 direct_body = await direct_response.text()
 
@@ -505,12 +504,12 @@ async def inspect(
                         f"تعذر قراءة الاستجابة: {str(error)[:150]}"
                     )
 
-            message = "\n".join(result)
+            report = "\n".join(result)
 
-            for i in range(0, len(message), 3500):
+            for i in range(0, len(report), 3500):
 
                 await update.message.reply_text(
-                    message[i:i + 3500]
+                    report[i:i + 3500]
                 )
 
     except Exception as e:
