@@ -41,7 +41,6 @@ logging.basicConfig(
     level=logging.INFO,
 )
 
-# تقليل ظهور روابط طلبات تيليجرام التي قد تحتوي على التوكن في السجلات
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("telegram").setLevel(logging.WARNING)
 
@@ -370,127 +369,98 @@ async def inspect(
 ):
 
     await update.message.reply_text(
-        "🔍 بفحص ملف JavaScript بطريقتين...\n"
-        "1- Chromium العادي.\n"
-        "2- Chromium باستخدام User-Agent أندرويد.\n\n"
-        "انتظر حتى ينتهي الفحص."
+        "🔍 بفحص استجابة ملف JavaScript بطلبَي GET وHEAD..."
     )
 
     browser = None
-    contexts = []
 
     try:
 
         async with async_playwright() as p:
 
             browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
 
             results = []
 
-            # الاختبار الأول: Chromium الافتراضي
-            default_context = await browser.new_context()
-            contexts.append(default_context)
-
-            default_page = await default_context.new_page()
-
-            # الاختبار الثاني: User-Agent أندرويد
-            android_context = await browser.new_context(
-                user_agent=ANDROID_USER_AGENT,
-                viewport={
-                    "width": 412,
-                    "height": 915
-                },
-                is_mobile=True,
-                has_touch=True,
-            )
-
-            contexts.append(android_context)
-
-            android_page = await android_context.new_page()
-
-            tests = [
-                ("Chromium العادي", default_page),
-                ("User-Agent أندرويد", android_page),
-            ]
-
-            for test_name, page in tests:
+            async def check_asset(method):
 
                 try:
 
-                    response = await page.goto(
+                    response = await page.request.fetch(
                         MANIFEST_URL,
-                        wait_until="domcontentloaded",
-                        timeout=60000,
+                        method=method,
+                        timeout=30000,
                     )
 
-                    if response:
+                    headers = await response.all_headers()
 
-                        headers = await response.all_headers()
+                    if method == "GET":
                         body = await response.text()
-
-                        results.extend([
-                            "",
-                            f"===== {test_name} =====",
-                            f"HTTP: {response.status}",
-                            f"Content-Type: "
-                            f"{headers.get('content-type', 'unknown')}",
-                            f"Server: "
-                            f"{headers.get('server', 'unknown')}",
-                            f"بداية المحتوى: "
-                            f"{body[:350].replace(chr(10), ' ')}",
-                        ])
-
+                        preview = body[:350].replace("\n", " ")
                     else:
+                        preview = "(لا يوجد محتوى في طلب HEAD)"
 
-                        results.extend([
-                            "",
-                            f"===== {test_name} =====",
-                            "لم يتم الحصول على استجابة."
-                        ])
+                    results.extend([
+                        "",
+                        f"===== طلب {method} لملف JavaScript =====",
+                        f"HTTP: {response.status}",
+                        f"Content-Type: "
+                        f"{headers.get('content-type', 'unknown')}",
+                        f"Content-Length: "
+                        f"{headers.get('content-length', 'unknown')}",
+                        f"Server: "
+                        f"{headers.get('server', 'unknown')}",
+                        f"Final URL: {response.url}",
+                        f"بداية المحتوى: {preview}",
+                    ])
 
                 except Exception as error:
 
                     results.extend([
                         "",
-                        f"===== {test_name} =====",
-                        f"خطأ: {str(error)[:300]}"
+                        f"===== طلب {method} =====",
+                        f"خطأ: {str(error)[:500]}",
                     ])
 
-            # اختبار الصفحة الرئيسية في Chromium العادي
+            await check_asset("GET")
+            await check_asset("HEAD")
+
             try:
 
-                home_response = await default_page.goto(
+                home_response = await page.goto(
                     QUREO,
                     wait_until="domcontentloaded",
                     timeout=60000,
                 )
 
-                await default_page.wait_for_timeout(5000)
+                await page.wait_for_timeout(3000)
 
                 results.extend([
                     "",
                     "===== الصفحة الرئيسية =====",
                     f"HTTP: "
                     f"{home_response.status if home_response else 'غير معروف'}",
-                    f"العنوان: {await default_page.title()}",
-                    f"الرابط: {default_page.url}",
+                    f"العنوان: {await page.title()}",
+                    f"الرابط: {page.url}",
                 ])
 
             except Exception as error:
 
-                results.append(
-                    f"خطأ الصفحة الرئيسية: {str(error)[:300]}"
-                )
+                results.extend([
+                    "",
+                    "===== الصفحة الرئيسية =====",
+                    f"خطأ: {str(error)[:500]}",
+                ])
 
-            # النتيجة النهائية
             report = [
-                "✅ تقرير مقارنة QUREO",
+                "✅ تقرير فحص استجابة QUREO",
                 *results,
                 "",
-                "===== تفسير مبدئي =====",
-                "إذا كان الاختباران يرجعان text/html، "
-                "فالمشكلة ليست بسبب User-Agent على الأرجح.",
-                "إذا اختلفت النتيجتان، سنفحص سبب الاختلاف."
+                "===== ملاحظة =====",
+                "هذا الفحص يقارن استجابة GET وHEAD لنفس رابط الملف.",
+                "إذا أعاد GET صفحة HTML بدل JavaScript، فالمشكلة "
+                "ما زالت في استجابة رابط الملف من جهة الموقع أو الشبكة.",
             ]
 
             full_report = "\n".join(report)
@@ -510,13 +480,6 @@ async def inspect(
         )
 
     finally:
-
-        for context_item in contexts:
-
-            try:
-                await context_item.close()
-            except Exception:
-                pass
 
         if browser:
             await browser.close()
