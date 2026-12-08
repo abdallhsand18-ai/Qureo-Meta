@@ -393,11 +393,12 @@ async def inspect(
                         timeout=30000,
                     )
 
-                    headers = await response.all_headers()
+                    # التصحيح: استخدام headers بدل all_headers()
+                    headers = response.headers
 
                     if method == "GET":
                         body = await response.text()
-                        preview = body[:350].replace("\n", " ")
+                        preview = body[:500].replace("\n", " ")
                     else:
                         preview = "(لا يوجد محتوى في طلب HEAD)"
 
