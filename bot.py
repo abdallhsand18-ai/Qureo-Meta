@@ -50,13 +50,20 @@ logger = logging.getLogger(__name__)
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [
-            InlineKeyboardButton("حكومي عربي 🇪🇬", callback_data="school_ar"),
-            InlineKeyboardButton("لغات 🌍", callback_data="school_en"),
+            InlineKeyboardButton(
+                "حكومي عربي 🇪🇬",
+                callback_data="school_ar",
+            ),
+            InlineKeyboardButton(
+                "لغات 🌍",
+                callback_data="school_en",
+            ),
         ]
     ]
 
     await update.message.reply_text(
-        "أهلاً بك في Qureo Meta 🤖\n\nاختر نوع المدرسة:",
+        "أهلاً بك في Qureo Meta 🤖\n\n"
+        "اختر نوع المدرسة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
@@ -79,7 +86,6 @@ async def open_learning_login(message):
                 user_agent=ANDROID_USER_AGENT,
             )
 
-            # نفتح الصفحة الرئيسية أولاً للبحث عن زر التعلم
             response = await page.goto(
                 QUREO,
                 wait_until="domcontentloaded",
@@ -94,7 +100,6 @@ async def open_learning_login(message):
                 )
                 return
 
-            # البحث عن الزر بالإنجليزية أو العربية
             learning_button = page.get_by_role(
                 "button",
                 name=re.compile(
@@ -136,8 +141,7 @@ async def open_learning_login(message):
                     "✅ تم الضغط على Go to Learning Login.\n"
                     "✅ ظهر حقل اسم المستخدم.\n"
                     "✅ ظهر حقل كلمة المرور.\n\n"
-                    "الخطوة دي نجحت، ولسه تسجيل الدخول "
-                    "نفسه لم يتم تنفيذه."
+                    "تسجيل الدخول نفسه لم يتم تنفيذه."
                 )
             else:
                 await message.reply_text(
@@ -152,9 +156,10 @@ async def open_learning_login(message):
 
     except Exception as e:
         logger.exception("Learning login failed")
+
         await message.reply_text(
             "❌ حصل خطأ أثناء فتح صفحة تسجيل الدخول:\n\n"
-            f"{str(e)[:1200]}"
+            f"{type(e).__name__}: {str(e)[:1200]}"
         )
 
     finally:
@@ -183,8 +188,14 @@ async def button_handler(
 
         keyboard = [
             [
-                InlineKeyboardButton("أولى ثانوي", callback_data="grade_1"),
-                InlineKeyboardButton("تانية ثانوي", callback_data="grade_2"),
+                InlineKeyboardButton(
+                    "أولى ثانوي",
+                    callback_data="grade_1",
+                ),
+                InlineKeyboardButton(
+                    "تانية ثانوي",
+                    callback_data="grade_2",
+                ),
             ]
         ]
 
@@ -243,7 +254,10 @@ async def button_handler(
                 )
             ],
             [
-                InlineKeyboardButton("فتح SPX", url=SPX)
+                InlineKeyboardButton(
+                    "فتح SPX",
+                    url=SPX,
+                )
             ],
             [
                 InlineKeyboardButton(
@@ -264,9 +278,7 @@ async def button_handler(
         await open_learning_login(query.message)
 
     elif data == "inspect_qureo":
-        await query.message.reply_text(
-            "استخدم الأمر /inspect لفحص الموقع."
-        )
+        await inspect(query, context)
 
 
 async def testbrowser(
@@ -282,7 +294,10 @@ async def testbrowser(
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page()
+
+            page = await browser.new_page(
+                user_agent=ANDROID_USER_AGENT,
+            )
 
             response = await page.goto(
                 QUREO,
@@ -305,8 +320,10 @@ async def testbrowser(
 
     except Exception as e:
         logger.exception("Browser test failed")
+
         await update.message.reply_text(
-            f"❌ فشل اختبار المتصفح:\n{str(e)[:1500]}"
+            "❌ فشل اختبار المتصفح:\n"
+            f"{type(e).__name__}: {str(e)[:1500]}"
         )
 
     finally:
@@ -315,11 +332,17 @@ async def testbrowser(
 
 
 async def inspect(
-    update: Update,
+    update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    await update.message.reply_text(
-        "🔍 بفحص استجابة ملف JavaScript بطلبَي GET وHEAD..."
+    message = (
+        update.message
+        if hasattr(update, "message") and update.message
+        else update
+    )
+
+    await message.reply_text(
+        "🔍 بفحص استجابة QUREO باستخدام Chromium..."
     )
 
     browser = None
@@ -327,50 +350,83 @@ async def inspect(
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page()
+
+            page = await browser.new_page(
+                user_agent=ANDROID_USER_AGENT,
+                viewport={"width": 1365, "height": 900},
+            )
 
             results = []
+            console_errors = []
+            script_responses = []
 
-            async def check_asset(method):
-                try:
-                    response = await page.request.fetch(
-                        MANIFEST_URL,
-                        method=method,
-                        timeout=30000,
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text)
+                if msg.type == "error" else None,
+            )
+
+            def capture_response(response):
+                if response.request.resource_type == "script":
+                    script_responses.append({
+                        "url": response.url,
+                        "status": response.status,
+                        "content_type": response.headers.get(
+                            "content-type",
+                            "unknown",
+                        ),
+                    })
+
+            page.on("response", capture_response)
+
+            # فحص ملف JavaScript مباشرة
+            try:
+                asset_response = await page.goto(
+                    MANIFEST_URL,
+                    wait_until="domcontentloaded",
+                    timeout=60000,
+                )
+
+                if asset_response:
+                    asset_body = await asset_response.text()
+                    asset_headers = asset_response.headers
+
+                    content_type = asset_headers.get(
+                        "content-type",
+                        "unknown",
                     )
 
-                    headers = response.headers
-
-                    if method == "GET":
-                        body = await response.text()
-                        preview = body[:500].replace("\n", " ")
-                    else:
-                        preview = "(لا يوجد محتوى في طلب HEAD)"
-
                     results.extend([
-                        "",
-                        f"===== طلب {method} لملف JavaScript =====",
-                        f"HTTP: {response.status}",
-                        f"Content-Type: "
-                        f"{headers.get('content-type', 'unknown')}",
+                        "===== فحص ملف JavaScript =====",
+                        f"HTTP: {asset_response.status}",
+                        f"Content-Type: {content_type}",
                         f"Content-Length: "
-                        f"{headers.get('content-length', 'unknown')}",
-                        f"Server: "
-                        f"{headers.get('server', 'unknown')}",
-                        f"Final URL: {response.url}",
-                        f"بداية المحتوى: {preview}",
-                    ])
-
-                except Exception as error:
-                    results.extend([
+                        f"{asset_headers.get('content-length', 'unknown')}",
+                        f"Final URL: {page.url}",
+                        f"حجم المحتوى: {len(asset_body)} حرف",
+                        f"بداية المحتوى: "
+                        f"{asset_body[:500].replace(chr(10), ' ')}",
+                        (
+                            "✅ نوع المحتوى JavaScript"
+                            if "javascript" in content_type.lower()
+                            else "⚠️ الاستجابة ليست JavaScript"
+                        ),
                         "",
-                        f"===== طلب {method} =====",
-                        f"خطأ: {str(error)[:500]}",
+                    ])
+                else:
+                    results.extend([
+                        "لم تصل استجابة من ملف JavaScript.",
+                        "",
                     ])
 
-            await check_asset("GET")
-            await check_asset("HEAD")
+            except Exception as error:
+                results.extend([
+                    "===== فحص ملف JavaScript =====",
+                    f"❌ {type(error).__name__}: {str(error)[:500]}",
+                    "",
+                ])
 
+            # فحص الصفحة الرئيسية
             try:
                 home_response = await page.goto(
                     QUREO,
@@ -378,45 +434,72 @@ async def inspect(
                     timeout=60000,
                 )
 
-                await page.wait_for_timeout(3000)
+                await page.wait_for_timeout(7000)
 
                 results.extend([
-                    "",
                     "===== الصفحة الرئيسية =====",
                     f"HTTP: "
                     f"{home_response.status if home_response else 'غير معروف'}",
                     f"العنوان: {await page.title()}",
                     f"الرابط: {page.url}",
+                    "",
                 ])
 
             except Exception as error:
                 results.extend([
-                    "",
                     "===== الصفحة الرئيسية =====",
-                    f"خطأ: {str(error)[:500]}",
+                    f"❌ {type(error).__name__}: {str(error)[:500]}",
+                    "",
                 ])
 
-            report = [
-                "✅ تقرير فحص استجابة QUREO",
-                *results,
+            # استجابات ملفات JavaScript
+            results.append(
+                "===== ملفات JavaScript المطلوبة ====="
+            )
+
+            if script_responses:
+                for item in script_responses[:20]:
+                    results.append(
+                        f"HTTP {item['status']} | "
+                        f"{item['content_type']} | "
+                        f"{item['url']}"
+                    )
+            else:
+                results.append(
+                    "لم يتم تسجيل أي استجابة لملفات JavaScript."
+                )
+
+            # أخطاء المتصفح
+            results.extend([
                 "",
-                "===== ملاحظة =====",
-                "هذا الفحص يقارن استجابة GET وHEAD لنفس رابط الملف.",
-                "إذا أعاد GET صفحة HTML بدل JavaScript، فالمشكلة "
-                "ما زالت في استجابة رابط الملف من جهة الموقع أو الشبكة.",
-            ]
+                "===== أخطاء JavaScript في المتصفح =====",
+            ])
 
-            full_report = "\n".join(report)
+            if console_errors:
+                for error in console_errors[:10]:
+                    results.append(error[:400])
+            else:
+                results.append(
+                    "لا توجد أخطاء Console مسجلة."
+                )
 
-            for i in range(0, len(full_report), 3500):
-                await update.message.reply_text(
-                    full_report[i:i + 3500]
+            report = "\n".join([
+                "✅ انتهى فحص QUREO",
+                "",
+                *results,
+            ])
+
+            for i in range(0, len(report), 3500):
+                await message.reply_text(
+                    report[i:i + 3500]
                 )
 
     except Exception as e:
         logger.exception("QUREO inspection failed")
-        await update.message.reply_text(
-            f"❌ خطأ أثناء الفحص:\n{str(e)[:1000]}"
+
+        await message.reply_text(
+            "❌ فشل الفحص:\n"
+            f"{type(e).__name__}: {str(e)[:1000]}"
         )
 
     finally:
@@ -433,14 +516,22 @@ def main():
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("testbrowser", testbrowser))
-    app.add_handler(CommandHandler("inspect", inspect))
+    app.add_handler(
+        CommandHandler("testbrowser", testbrowser)
+    )
+    app.add_handler(
+        CommandHandler("inspect", inspect)
+    )
     app.add_handler(
         CommandHandler("learning_login", learning_login_command)
     )
-    app.add_handler(CallbackQueryHandler(button_handler))
+
+    app.add_handler(
+        CallbackQueryHandler(button_handler)
+    )
 
     logger.info("Qureo Meta bot started")
+
     app.run_polling()
 
 
