@@ -5,19 +5,13 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
-# تثبيت المكتبات الأساسية
-RUN apt-get update && apt-get install -y --no-install-recommends 
-    libatomic1 
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 
-# تثبيت مكتبات البوت
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# تثبيت Google Chrome ومتطلباته
 RUN playwright install --with-deps chrome
 
-# نسخ ملفات المشروع
 COPY . .
 
 CMD ["python", "bot.py"]
