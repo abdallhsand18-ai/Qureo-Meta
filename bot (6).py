@@ -1,0 +1,1133 @@
+import asyncio
+import logging
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone, timedelta
+from typing import Dict, Any
+from contextlib import contextmanager
+
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
+from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+
+
+# =========================================================
+# Qureo Meta - Telegram bot
+# Required environment variable: BOT_TOKEN
+# =========================================================
+
+TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = 8010070815
+DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
+ADMIN_LOGS = []
+
+QUREO = "https://me-portal.qureo.education/login"
+SPX = "https://egy.app.spx-learning-square.com/login"
+
+ANDROID_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 10; K) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Mobile Safari/537.36"
+)
+
+# Keep live browser sessions in memory only.
+# Passwords are never written to files, databases, or logs.
+SESSIONS: Dict[int, Dict[str, Any]] = {}
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("telegram").setLevel(logging.WARNING)
+logger = logging.getLogger("qureo_meta")
+
+
+SCHOOL_NAMES = {
+    "school_ar": "حكومي عربي 🇪🇬",
+    "school_en": "لغات 🌍",
+}
+
+COURSE_NAMES = {
+    "course_js1": "JavaScript - أولى ثانوي",
+    "course_js2": "JavaScript - تانية ثانوي",
+    "course_py": "Python - تانية ثانوي",
+    "course_finance": "الثقافة المالية - تانية ثانوي",
+}
+
+
+def is_private(update: Update) -> bool:
+    return bool(
+        update.effective_chat
+        and update.effective_chat.type == "private"
+    )
+
+
+def main_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🚀 البداية", callback_data="restart"),
+            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
+        ],
+    ])
+
+
+def home_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🏫 حكومي عربي 🇪🇬", callback_data="school_ar"),
+            InlineKeyboardButton("🌍 لغات", callback_data="school_en"),
+        ],
+    ])
+
+
+@contextmanager
+def db_connect():
+    connection = sqlite3.connect(DB_PATH, timeout=20)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.execute("""CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
+        first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active'
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS admins (
+        user_id INTEGER PRIMARY KEY, added_by INTEGER NOT NULL, added_at TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+        actor_id INTEGER, action TEXT NOT NULL, details TEXT NOT NULL
+    )""")
+    connection.commit()
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def audit(action: str, details: str = "", actor_id: int | None = None):
+    try:
+        with db_connect() as connection:
+            connection.execute(
+                "INSERT INTO audit_logs(created_at, actor_id, action, details) VALUES(?, ?, ?, ?)",
+                (datetime.now(timezone.utc).isoformat(), actor_id, action, details[:1000])
+            )
+    except Exception:
+        logger.exception("Could not save audit event")
+
+
+def is_admin_id(user_id: int | None) -> bool:
+    if not user_id:
+        return False
+    if user_id == ADMIN_ID:
+        return True
+    try:
+        with db_connect() as connection:
+            return connection.execute("SELECT 1 FROM admins WHERE user_id=?", (user_id,)).fetchone() is not None
+    except Exception:
+        logger.exception("Could not verify admin status")
+        return False
+
+
+def is_banned(user_id: int | None) -> bool:
+    if not user_id or is_admin_id(user_id):
+        return False
+    try:
+        with db_connect() as connection:
+            row = connection.execute("SELECT status FROM users WHERE user_id=?", (user_id,)).fetchone()
+        return bool(row and row[0] == "banned")
+    except Exception:
+        logger.exception("Could not check user status")
+        return False
+
+
+def get_setting(key: str, default: str = "") -> str:
+    try:
+        with db_connect() as connection:
+            row = connection.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else default
+    except Exception:
+        logger.exception("Could not read setting")
+        return default
+
+
+def set_setting(key: str, value: str):
+    with db_connect() as connection:
+        connection.execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value)
+        )
+
+
+def record_user(user):
+    if not user:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        with db_connect() as connection:
+            connection.execute(
+                """INSERT INTO users(user_id, username, first_name, first_seen, last_seen)
+                   VALUES(?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                     username=excluded.username,
+                     first_name=excluded.first_name,
+                     last_seen=excluded.last_seen""",
+                (user.id, user.username or "", user.first_name or "", now, now),
+            )
+    except Exception:
+        logger.exception("Could not save Telegram user record")
+
+
+def is_admin(update: Update) -> bool:
+    return bool(update.effective_user and is_admin_id(update.effective_user.id))
+
+
+def is_owner(update: Update) -> bool:
+    return bool(update.effective_user and update.effective_user.id == ADMIN_ID)
+
+
+def admin_keyboard():
+    maintenance = get_setting("maintenance", "0") == "1"
+    maintenance_label = "🟢 إيقاف وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats"),
+         InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0")],
+        [InlineKeyboardButton("🧭 الجلسات النشطة", callback_data="admin_sessions"),
+         InlineKeyboardButton("📜 سجل الإدارة", callback_data="admin_logs")],
+        [InlineKeyboardButton("📢 إرسال إعلان", callback_data="admin_broadcast")],
+        [InlineKeyboardButton("🌐 فحص QUREO", callback_data="admin_test"),
+         InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance")],
+        [InlineKeyboardButton("🛡 المشرفون", callback_data="admin_admins")],
+        [InlineKeyboardButton("🔄 تحديث اللوحة", callback_data="admin_home")]
+    ])
+
+
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text("⛔ غير مصرح لك بفتح لوحة الإدارة.")
+        return
+    record_user(update.effective_user)
+    context.user_data.pop("admin_action", None)
+    await update.effective_message.reply_text(
+        "👑 لوحة إدارة QUREO META\n\nاختر القسم المطلوب:",
+        reply_markup=admin_keyboard()
+    )
+
+
+async def safe_edit(query, text: str, reply_markup=None, **kwargs):
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup, **kwargs)
+    except Exception as exc:
+        if "Message is not modified" not in str(exc):
+            raise
+
+
+async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
+        return
+    data = query.data or ""
+
+    if data == "admin_home":
+        await safe_edit(query, "👑 لوحة إدارة QUREO META\n\nاختر القسم المطلوب:", reply_markup=admin_keyboard())
+
+    elif data == "admin_stats":
+        try:
+            with db_connect() as connection:
+                total, active, banned = connection.execute(
+                    "SELECT COUNT(*), SUM(CASE WHEN status='active' THEN 1 ELSE 0 END), "
+                    "SUM(CASE WHEN status='banned' THEN 1 ELSE 0 END) FROM users"
+                ).fetchone()
+                since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                recent = connection.execute("SELECT COUNT(*) FROM users WHERE last_seen>=?", (since,)).fetchone()[0]
+                admins_count = connection.execute("SELECT COUNT(*) FROM admins").fetchone()[0]
+            text = (
+                "📊 إحصائيات البوت\n\n"
+                f"👥 إجمالي المستخدمين: {total or 0}\n✅ النشطون: {active or 0}\n"
+                f"🚫 المحظورون: {banned or 0}\n🕒 نشطون آخر 24 ساعة: {recent}\n"
+                f"🛡 المشرفون الإضافيون: {admins_count}\n🧭 الجلسات الحالية: {len(SESSIONS)}\n"
+                f"⚙️ وضع الصيانة: {'مفعل' if get_setting('maintenance', '0') == '1' else 'متوقف'}"
+            )
+        except Exception as exc:
+            logger.exception("Admin stats failed")
+            text = f"تعذر قراءة الإحصائيات: {type(exc).__name__}"
+        await safe_edit(query, text, reply_markup=admin_keyboard())
+
+    elif data.startswith("admin_users:"):
+        try:
+            page = max(0, int(data.split(":", 1)[1]))
+            size = 8
+            with db_connect() as connection:
+                rows = connection.execute(
+                    "SELECT user_id, username, first_name, status FROM users "
+                    "ORDER BY last_seen DESC LIMIT ? OFFSET ?", (size, page * size)
+                ).fetchall()
+                total = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            buttons = []
+            if rows:
+                for uid, username, name, status in rows:
+                    title = (name or username or "مستخدم")[:18]
+                    buttons.append([InlineKeyboardButton(
+                        f"{title} · {uid} · {'🚫' if status == 'banned' else '✅'}",
+                        callback_data=f"admin_user:{uid}"
+                    )])
+                nav = []
+                if page > 0:
+                    nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"admin_users:{page-1}"))
+                if (page + 1) * size < total:
+                    nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"admin_users:{page+1}"))
+                if nav:
+                    buttons.append(nav)
+                text = f"👥 المستخدمون — صفحة {page+1}\nالإجمالي: {total}\n\nاختر مستخدمًا:"
+            else:
+                text = "لا يوجد مستخدمون في هذه الصفحة."
+            buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+            await safe_edit(query, text, reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception as exc:
+            logger.exception("Admin users page failed")
+            await safe_edit(query, f"تعذر تحميل المستخدمين: {type(exc).__name__}", reply_markup=admin_keyboard())
+
+    elif data.startswith("admin_user:"):
+        try:
+            uid = int(data.split(":", 1)[1])
+            with db_connect() as connection:
+                row = connection.execute(
+                    "SELECT username, first_name, first_seen, last_seen, status FROM users WHERE user_id=?",
+                    (uid,)
+                ).fetchone()
+            if not row:
+                await safe_edit(query, "المستخدم غير موجود.", reply_markup=admin_keyboard())
+                return
+            username, name, first_seen, last_seen, status = row
+            text = (
+                f"👤 بيانات المستخدم\n\n🆔 ID: {uid}\n👤 الاسم: {name or 'غير متاح'}\n"
+                f"🔖 Username: @{username or 'غير متاح'}\n📅 أول ظهور: {first_seen[:19]}\n"
+                f"🕒 آخر نشاط: {last_seen[:19]}\n"
+                f"📌 الحالة: {'🚫 محظور' if status == 'banned' else '✅ نشط'}"
+            )
+            action = ("admin_unban:" if status == "banned" else "admin_ban:") + str(uid)
+            label = "✅ فك الحظر" if status == "banned" else "🚫 حظر المستخدم"
+            await safe_edit(query, text, reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(label, callback_data=action)],
+                [InlineKeyboardButton("↩️ المستخدمون", callback_data="admin_users:0")],
+                [InlineKeyboardButton("🏠 لوحة الإدارة", callback_data="admin_home")]
+            ]))
+        except Exception:
+            logger.exception("Admin user details failed")
+            await safe_edit(query, "تعذر عرض بيانات المستخدم.", reply_markup=admin_keyboard())
+
+    elif data.startswith("admin_ban:") or data.startswith("admin_unban:"):
+        try:
+            action, raw_uid = data.split(":", 1)
+            uid = int(raw_uid)
+            if uid == ADMIN_ID or is_admin_id(uid):
+                await safe_edit(query, "لا يمكن حظر حساب مالك البوت أو أحد المشرفين.")
+                return
+            status = "banned" if action == "admin_ban" else "active"
+            with db_connect() as connection:
+                connection.execute("UPDATE users SET status=? WHERE user_id=?", (status, uid))
+            if status == "banned":
+                await close_user_session(uid)
+            audit(action, f"user_id={uid}", update.effective_user.id)
+            await safe_edit(query, f"{'🚫 تم حظر' if status == 'banned' else '✅ تم فك حظر'} المستخدم {uid}.",
+                            reply_markup=InlineKeyboardMarkup([
+                                [InlineKeyboardButton("↩️ تفاصيل المستخدم", callback_data=f"admin_user:{uid}")],
+                                [InlineKeyboardButton("🏠 لوحة الإدارة", callback_data="admin_home")]
+                            ]))
+        except Exception:
+            logger.exception("Admin ban action failed")
+            await safe_edit(query, "تعذر تنفيذ العملية.")
+
+    elif data == "admin_sessions":
+        lines = [f"• المستخدم {uid} — {s.get('browser_name', 'غير معروف')}"
+                 for uid, s in list(SESSIONS.items())[:30]]
+        await safe_edit(query, "🧭 الجلسات المفتوحة:\n\n" + ("\n".join(lines) if lines else "لا توجد جلسات."),
+                        reply_markup=admin_keyboard())
+
+    elif data == "admin_logs":
+        try:
+            with db_connect() as connection:
+                rows = connection.execute(
+                    "SELECT created_at, actor_id, action, details FROM audit_logs ORDER BY id DESC LIMIT 15"
+                ).fetchall()
+            lines = [f"{stamp[:19]} | {actor or '-'} | {action} | {details[:90]}"
+                     for stamp, actor, action, details in rows]
+            runtime_lines = ADMIN_LOGS[-5:]
+            combined = lines + (["", "أحداث التشغيل الأخيرة:"] + runtime_lines if runtime_lines else [])
+            text = "📜 آخر السجلات:\n\n" + ("\n".join(combined) if combined else "لا توجد سجلات مسجلة.")
+        except Exception:
+            logger.exception("Audit log read failed")
+            text = "تعذر قراءة سجل الإدارة."
+        await safe_edit(query, text[:3900], reply_markup=admin_keyboard())
+
+    elif data == "admin_broadcast":
+        context.user_data["admin_action"] = "broadcast"
+        await safe_edit(query, "📢 أرسل نص الإعلان الآن. ستظهر معاينة وتأكيد قبل الإرسال.\nللإلغاء استخدم /cancel.",
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء", callback_data="admin_cancel_input")]]))
+
+    elif data == "admin_broadcast_confirm":
+        if context.user_data.get("admin_action") != "broadcast_confirm":
+            await safe_edit(query, "لا يوجد إعلان بانتظار التأكيد.", reply_markup=admin_keyboard())
+            return
+        announcement = context.user_data.pop("broadcast_text", "")
+        context.user_data.pop("admin_action", None)
+        with db_connect() as connection:
+            targets = [r[0] for r in connection.execute("SELECT user_id FROM users WHERE status='active'").fetchall()]
+        sent = failed = 0
+        for target in targets:
+            try:
+                await context.bot.send_message(chat_id=target, text=announcement)
+                sent += 1
+                await asyncio.sleep(0.04)
+            except Exception:
+                failed += 1
+        audit("broadcast", f"sent={sent}, failed={failed}", update.effective_user.id)
+        await safe_edit(query, f"📢 انتهى الإرسال\n\n✅ تم: {sent}\n⚠️ تعذر: {failed}", reply_markup=admin_keyboard())
+
+    elif data == "admin_cancel_input":
+        context.user_data.pop("admin_action", None)
+        context.user_data.pop("broadcast_text", None)
+        await safe_edit(query, "تم إلغاء العملية.", reply_markup=admin_keyboard())
+
+    elif data == "admin_maintenance":
+        enabled = get_setting("maintenance", "0") != "1"
+        set_setting("maintenance", "1" if enabled else "0")
+        audit("maintenance", "enabled" if enabled else "disabled", update.effective_user.id)
+        await safe_edit(query, f"{'🛠 تم تفعيل' if enabled else '🟢 تم إيقاف'} وضع الصيانة.",
+                        reply_markup=admin_keyboard())
+
+    elif data == "admin_admins":
+        if not is_owner(update):
+            await safe_edit(query, "⛔ إدارة المشرفين متاحة لمالك البوت فقط.", reply_markup=admin_keyboard())
+            return
+        with db_connect() as connection:
+            rows = connection.execute("SELECT user_id, added_at FROM admins ORDER BY added_at DESC LIMIT 30").fetchall()
+        lines = [f"• {uid} — {stamp[:10]}" for uid, stamp in rows]
+        buttons = [[InlineKeyboardButton("➕ إضافة مشرف", callback_data="admin_addadmin")]]
+        buttons.extend([[InlineKeyboardButton(f"➖ إزالة {uid}", callback_data=f"admin_deladmin:{uid}")]
+                        for uid, _ in rows])
+        buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+        await safe_edit(query, "🛡 المشرفون الإضافيون\n\n" + ("\n".join(lines) if lines else "لا يوجد مشرفون إضافيون."),
+                        reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data == "admin_addadmin":
+        if not is_owner(update):
+            await safe_edit(query, "⛔ غير مصرح.")
+            return
+        context.user_data["admin_action"] = "add_admin"
+        await safe_edit(query, "أرسل Telegram ID للمشرف الجديد بالأرقام فقط. للإلغاء: /cancel")
+
+    elif data.startswith("admin_deladmin:"):
+        if not is_owner(update):
+            await safe_edit(query, "⛔ غير مصرح.")
+            return
+        uid = int(data.split(":", 1)[1])
+        with db_connect() as connection:
+            connection.execute("DELETE FROM admins WHERE user_id=?", (uid,))
+        audit("remove_admin", str(uid), update.effective_user.id)
+        await safe_edit(query, f"تمت إزالة المشرف {uid}.", reply_markup=admin_keyboard())
+
+    elif data == "admin_test":
+        try:
+            async with async_playwright() as pw:
+                request = await pw.request.new_context()
+                response = await request.get(QUREO, timeout=20000)
+                status = response.status
+                await request.dispose()
+            text = f"🌐 فحص QUREO\nHTTP: {status}\nالنتيجة: {'استجابة من الموقع' if status < 500 else 'مشكلة من الموقع'}"
+        except Exception as exc:
+            text = f"❌ تعذر الاتصال بـ QUREO: {type(exc).__name__}"
+        await safe_edit(query, text, reply_markup=admin_keyboard())
+
+    else:
+        await safe_edit(query, "أمر إدارة غير معروف.", reply_markup=admin_keyboard())
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    record_user(update.effective_user)
+    if is_banned(update.effective_user.id if update.effective_user else None):
+        await update.effective_message.reply_text("🚫 تم إيقاف استخدامك لهذا البوت. تواصل مع الإدارة.")
+        return
+    if get_setting("maintenance", "0") == "1" and not is_admin(update):
+        await update.effective_message.reply_text("🛠 البوت في وضع الصيانة حاليًا. حاول لاحقًا.")
+        return
+    if not is_private(update):
+        await update.effective_message.reply_text(
+            "🔒 من فضلك استخدم البوت في محادثة خاصة لحماية بيانات حسابك."
+        )
+        return
+
+    context.user_data.clear()
+    await update.effective_message.reply_text(
+        "╔════════════════════╗\n"
+        "     ✨ *QUREO META* 🤖\n"
+        "╚════════════════════╝\n\n"
+        "🎓 مساعدك للوصول إلى منصات التعلم\n"
+        "📚 اختر نوع المدرسة للمتابعة:",
+        reply_markup=(
+            InlineKeyboardMarkup([list(row) for row in home_keyboard().inline_keyboard] + [[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]])
+            if is_admin(update) else home_keyboard()
+        ),
+        parse_mode="Markdown",
+    )
+
+
+async def show_grade(query):
+    keyboard = [
+        [
+            InlineKeyboardButton("📘 أولى ثانوي", callback_data="grade_1"),
+            InlineKeyboardButton("📗 تانية ثانوي", callback_data="grade_2"),
+        ],
+        [InlineKeyboardButton("↩️ رجوع", callback_data="back_school")],
+    ]
+    await query.edit_message_text(
+        "🎓 *اختيار الصف الدراسي*\n\n"
+        "حدد الصف الدراسي لعرض المواد المتاحة:",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="Markdown",
+    )
+
+
+async def show_courses(query, grade):
+    if grade == "grade_1":
+        rows = [[
+            InlineKeyboardButton(
+                "💻 JavaScript · أولى ثانوي",
+                callback_data="course_js1",
+            )
+        ]]
+    else:
+        rows = [
+            [InlineKeyboardButton("💻 JavaScript · تانية ثانوي", callback_data="course_js2")],
+            [InlineKeyboardButton("🐍 Python · تانية ثانوي", callback_data="course_py")],
+            [InlineKeyboardButton("💰 الثقافة المالية · SPX", callback_data="course_finance")],
+        ]
+
+    rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
+    await query.edit_message_text(
+        "📚 *المواد الدراسية*\n\n"
+        "اختر المادة التي تريد فتحها:",
+        reply_markup=InlineKeyboardMarkup(rows),
+        parse_mode="Markdown",
+    )
+
+
+async def ask_username(message, context):
+    context.user_data["credential_step"] = "username"
+    await message.reply_text(
+        "🔐 *تسجيل الدخول إلى QUREO*\n\n"
+        "اكتب اسم المستخدم الخاص بحسابك الآن.\n"
+        "📌 أرسل البيانات في هذه المحادثة الخاصة فقط.",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ إلغاء", callback_data="cancel_login")]
+        ]),
+    )
+
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data or ""
+
+    if not data.startswith("admin_") and is_banned(update.effective_user.id if update.effective_user else None):
+        return
+    if not data.startswith("admin_") and get_setting("maintenance", "0") == "1" and not is_admin(update):
+        return
+
+    if data.startswith("admin_"):
+        await admin_callback(query, update, context)
+        return
+
+    if not is_private(update):
+        await query.edit_message_text("🔒 استخدم البوت في محادثة خاصة.")
+        return
+
+    if data == "restart":
+        context.user_data.clear()
+        await query.edit_message_text(
+            "✨ *QUREO META* 🤖\n\n🏫 اختر نوع المدرسة:",
+            reply_markup=home_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "back_school":
+        await query.edit_message_text(
+            "اختر نوع المدرسة:",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🏫 حكومي عربي", callback_data="school_ar"),
+                InlineKeyboardButton("🌍 لغات", callback_data="school_en"),
+            ]]),
+        )
+        return
+
+    if data == "back_grade":
+        await show_grade(query)
+        return
+
+    if data == "cancel_login":
+        context.user_data.pop("credential_step", None)
+        context.user_data.pop("username", None)
+        await query.edit_message_text(
+            "تم إلغاء تسجيل الدخول. يمكنك البدء من جديد.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if data == "close_session":
+        await close_user_session(update.effective_user.id)
+        context.user_data.pop("credential_step", None)
+        context.user_data.pop("username", None)
+        await query.edit_message_text(
+            "🧹 تم إنهاء جلسة المتصفح وحذف بيانات الجلسة المؤقتة.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if data.startswith("school_"):
+        context.user_data["school"] = data
+        await show_grade(query)
+        return
+
+    if data.startswith("grade_"):
+        context.user_data["grade"] = data
+        await show_courses(query, data)
+        return
+
+    if data.startswith("course_"):
+        context.user_data["course"] = data
+        await query.edit_message_text(
+            "✅ *تم اختيار الكورس*\n\n"
+            f"🏫 المدرسة: {SCHOOL_NAMES.get(context.user_data.get('school'), 'غير محدد')}\n"
+            f"🎓 الصف: {'أولى ثانوي' if context.user_data.get('grade') == 'grade_1' else 'تانية ثانوي'}\n"
+            f"📚 الكورس: {COURSE_NAMES.get(data, data)}\n\n"
+            "اضغط للمتابعة وتسجيل الدخول:",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔐 تسجيل الدخول إلى QUREO", callback_data="begin_login")],
+                [InlineKeyboardButton("🌐 فتح SPX", url=SPX)],
+                [InlineKeyboardButton("↩️ اختيار كورس آخر", callback_data="back_grade")],
+            ]),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "begin_login":
+        await ask_username(query.message, context)
+        return
+
+
+async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    record_user(update.effective_user)
+    if not is_private(update):
+        return
+    message = update.effective_message
+    user_id = update.effective_user.id
+
+    admin_action = context.user_data.get("admin_action")
+    if admin_action:
+        if not is_admin(update):
+            context.user_data.pop("admin_action", None)
+            return
+        value = (message.text or "").strip()
+        if admin_action == "broadcast":
+            if not value:
+                await message.reply_text("الرسالة فارغة. أرسل نص الإعلان أو /cancel.")
+                return
+            if len(value) > 3500:
+                await message.reply_text("الإعلان طويل جدًا. الحد الأقصى 3500 حرف.")
+                return
+            context.user_data["broadcast_text"] = value
+            context.user_data["admin_action"] = "broadcast_confirm"
+            await message.reply_text(
+                "👀 معاينة الإعلان:\\n\\n" + value + "\\n\\nهل تريد إرساله للمستخدمين النشطين؟",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ تأكيد الإرسال", callback_data="admin_broadcast_confirm")],
+                    [InlineKeyboardButton("❌ إلغاء", callback_data="admin_cancel_input")]
+                ])
+            )
+            return
+        if admin_action == "add_admin":
+            if not is_owner(update):
+                context.user_data.pop("admin_action", None)
+                await message.reply_text("⛔ مالك البوت فقط يمكنه إضافة مشرفين.")
+                return
+            if not value.isdigit():
+                await message.reply_text("أرسل Telegram ID رقميًا صحيحًا.")
+                return
+            new_id = int(value)
+            if new_id == ADMIN_ID:
+                await message.reply_text("هذا الحساب هو مالك البوت بالفعل.")
+                context.user_data.pop("admin_action", None)
+                return
+            with db_connect() as connection:
+                connection.execute(
+                    "INSERT OR IGNORE INTO admins(user_id, added_by, added_at) VALUES(?, ?, ?)",
+                    (new_id, user_id, datetime.now(timezone.utc).isoformat())
+                )
+            audit("add_admin", str(new_id), user_id)
+            context.user_data.pop("admin_action", None)
+            await message.reply_text(f"✅ تمت إضافة المشرف {new_id}.", reply_markup=admin_keyboard())
+            return
+        if admin_action == "broadcast_confirm":
+            await message.reply_text("استخدم أزرار التأكيد أو الإلغاء أسفل معاينة الإعلان.")
+            return
+
+    if is_banned(user_id):
+        await message.reply_text("🚫 تم إيقاف استخدامك لهذا البوت.")
+        return
+    if get_setting("maintenance", "0") == "1" and not is_admin(update):
+        await message.reply_text("🛠 البوت في وضع الصيانة حاليًا.")
+        return
+
+    step = context.user_data.get("credential_step")
+
+    if not step:
+        await message.reply_text("اكتب /start للبدء.")
+        return
+
+    value = (message.text or "").strip()
+    if not value:
+        await message.reply_text("الرسالة فارغة. حاول مرة أخرى.")
+        return
+
+    if step == "username":
+        if len(value) > 200:
+            await message.reply_text("اسم المستخدم طويل جدًا. أعد إدخاله.")
+            return
+
+        context.user_data["username"] = value
+        context.user_data["credential_step"] = "password"
+        await message.reply_text(
+            "🔑 تمام. اكتب كلمة مرور حساب QUREO الآن.\n\n"
+            "⚠️ لا تستخدم كلمة مرور تستعملها في مواقع أخرى. "
+            "سيحاول البوت حذف رسالة كلمة المرور بعد استلامها."
+        )
+        return
+
+    if step == "password":
+        password = value
+
+        # Best-effort deletion so the password is not left visible in chat.
+        try:
+            await message.delete()
+        except Exception:
+            logger.warning("Could not delete password message for user session.")
+
+        username = context.user_data.pop("username", None)
+        context.user_data.pop("credential_step", None)
+
+        if not username:
+            await message.reply_text("انتهت خطوة اسم المستخدم. ابدأ من جديد باستخدام /start.")
+            return
+
+        status_message = await message.reply_text(
+            "⏳ جاري فتح QUREO وتجربة تسجيل الدخول...\n"
+            "قد يستغرق ذلك بعض الوقت."
+        )
+
+        try:
+            selected_course = context.user_data.get("course")
+            result = await login_to_qureo(
+                user_id, username, password, selected_course
+            )
+            if result["ok"]:
+                await status_message.edit_text(
+                    "✅ *تم الوصول إلى صفحة حساب QUREO*\n\n"
+                    "📚 الكورس المختار: "
+                    f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n\n"
+                    f"المتصفح المستخدم: {result.get('browser', 'غير معروف')}\\n"
+                    "تم الاحتفاظ بجلسة المتصفح مؤقتًا في ذاكرة البوت.\n"
+                    "الخطوة التالية هي فحص واجهة الكورس والفصل لتحديد عناصره الفعلية.",
+                    parse_mode="Markdown",
+                    reply_markup=main_menu_keyboard(),
+                )
+            else:
+                await status_message.edit_text(
+                    "⚠️ لم أتمكن من تأكيد تسجيل الدخول.\n\n"
+                    f"السبب: {result['reason']}\n\n"
+                    "تأكد من البيانات، وإذا ظهرت حماية تحقق أو CAPTCHA "
+                    "أكملها يدويًا على المنصة؛ البوت لا يتجاوز أنظمة الحماية.",
+                    reply_markup=main_menu_keyboard(),
+                )
+        except Exception:
+            logger.exception("QUREO login flow failed (credentials omitted)")
+            await status_message.edit_text(
+                "❌ حصل خطأ أثناء الاتصال بـ QUREO. "
+                "راجع سجلات الاستضافة، وتأكد من عدم تسجيل أي بيانات دخول."
+            )
+        finally:
+            # Drop the local reference as soon as the login attempt completes.
+            password = None
+
+
+async def login_to_qureo(
+    user_id: int,
+    username_value: str,
+    password_value: str,
+    selected_course: str | None = None,
+):
+    # Close an older browser session for this Telegram user.
+    await close_user_session(user_id)
+
+    playwright = await async_playwright().start()
+    browser = None
+    context = None
+    page = None
+
+    # Try each installed browser engine in order. A failure in one engine
+    # should not prevent the bot from trying the next one.
+    browser_attempts = [
+        ("Chromium", playwright.chromium, {}),
+        ("Google Chrome", playwright.chromium, {"channel": "chrome"}),
+        ("Firefox", playwright.firefox, {}),
+        ("WebKit", playwright.webkit, {}),
+    ]
+    browser_errors = []
+
+    try:
+        for browser_name, browser_engine, launch_options in browser_attempts:
+            candidate_browser = None
+            candidate_context = None
+            try:
+                candidate_browser = await browser_engine.launch(
+                    headless=True, **launch_options
+                )
+                candidate_context = await candidate_browser.new_context(
+                    viewport={"width": 1365, "height": 900},
+                    locale="en-US",
+                    user_agent=ANDROID_USER_AGENT,
+                )
+                browser = candidate_browser
+                context = candidate_context
+                logger.info("Browser started successfully: %s", browser_name)
+                break
+            except Exception as browser_error:
+                browser_errors.append(
+                    f"{browser_name}: {type(browser_error).__name__}: "
+                    f"{str(browser_error)[:250]}"
+                )
+                logger.warning(
+                    "Browser %s failed; trying next browser. Error: %s",
+                    browser_name,
+                    type(browser_error).__name__,
+                )
+                if candidate_context:
+                    try:
+                        await candidate_context.close()
+                    except Exception:
+                        pass
+                if candidate_browser:
+                    try:
+                        await candidate_browser.close()
+                    except Exception:
+                        pass
+
+        if browser is None or context is None:
+            await playwright.stop()
+            return {
+                "ok": False,
+                "reason": (
+                    "تعذر تشغيل كل المتصفحات المثبتة. "
+                    + " | ".join(browser_errors)
+                ),
+            }
+
+        page = await context.new_page()
+
+        # SPX is the separate entry point described for Financial Culture.
+        # Other QUREO courses start from the QUREO portal.
+        entry_url = SPX if selected_course == "course_finance" else QUREO
+        response = await page.goto(
+            entry_url,
+            wait_until="domcontentloaded",
+            timeout=60000,
+        )
+        # The portal is a JavaScript application; allow its client app time
+        # to mount before inspecting the login form.
+        await page.wait_for_timeout(8000)
+
+        if response and response.status >= 400:
+            await context.close()
+            await browser.close()
+            await playwright.stop()
+            return {"ok": False, "reason": f"صفحة QUREO رجعت HTTP {response.status}."}
+
+        # Find the learning-login entry point.
+        learning_button = page.get_by_role(
+            "button",
+            name=re.compile(
+                r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
+                re.IGNORECASE,
+            ),
+        )
+        if await learning_button.count() == 0:
+            learning_button = page.get_by_text(
+                re.compile(
+                    r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
+                    re.IGNORECASE,
+                )
+            )
+
+        if await learning_button.count() > 0:
+            await learning_button.first.click(timeout=15000)
+            await page.wait_for_timeout(2500)
+
+        # Discover login fields in the main document AND any iframes.
+        # Some portal builds render the authentication form inside a frame.
+        username_field = None
+        password_field = None
+        login_frame = None
+        field_summary = []
+        frame_summary = []
+
+        # Give client-side rendering a chance to finish. Do not rely on
+        # networkidle because some learning portals keep background requests open.
+        for _ in range(6):
+            for candidate_frame in page.frames:
+                try:
+                    inputs = candidate_frame.locator("input:visible")
+                    count = await inputs.count()
+                    for index in range(min(count, 30)):
+                        field = inputs.nth(index)
+                        try:
+                            field_type = (await field.get_attribute("type") or "text").lower()
+                            field_name = await field.get_attribute("name") or ""
+                            field_id = await field.get_attribute("id") or ""
+                            placeholder = await field.get_attribute("placeholder") or ""
+                            aria_label = await field.get_attribute("aria-label") or ""
+                            field_summary.append(
+                                f"frame={candidate_frame.url[:100]}, type={field_type}, "
+                                f"name={field_name[:35]}, id={field_id[:35]}, "
+                                f"placeholder={placeholder[:35]}, label={aria_label[:35]}"
+                            )
+                            if field_type == "password" and password_field is None:
+                                password_field = field
+                                login_frame = candidate_frame
+                            elif field_type not in (
+                                "hidden", "submit", "button", "checkbox", "radio", "password"
+                            ) and username_field is None:
+                                username_field = field
+                                login_frame = candidate_frame
+                        except Exception:
+                            continue
+                    if username_field is not None and password_field is not None:
+                        break
+                except Exception:
+                    continue
+
+            if username_field is not None and password_field is not None:
+                break
+            await page.wait_for_timeout(2500)
+
+        for frame in page.frames:
+            try:
+                frame_summary.append(
+                    f"url={frame.url[:180]}, inputs={await frame.locator('input').count()}"
+                )
+            except Exception:
+                frame_summary.append(f"url={frame.url[:180]}, inputs=unavailable")
+
+        if username_field is None or password_field is None:
+            try:
+                page_title = await page.title()
+            except Exception:
+                page_title = "غير معروف"
+            try:
+                visible_text = (await page.locator("body").inner_text())[:1200]
+            except Exception:
+                visible_text = "لا يوجد نص قابل للقراءة"
+            diagnostic = (
+                f"العنوان: {page_title[:120]} | الرابط: {page.url[:250]} | "
+                f"الحقول: {field_summary[:12] or 'لا توجد حقول ظاهرة'} | "
+                f"الإطارات: {frame_summary[:8] or 'لا توجد إطارات'} | "
+                f"النص الظاهر: {visible_text[:500]}"
+            )
+            await context.close()
+            await browser.close()
+            await playwright.stop()
+            return {
+                "ok": False,
+                "reason": (
+                    "لم أجد حقلي اسم المستخدم وكلمة المرور في الصفحة أو إطاراتها بعد انتظار تحميل التطبيق. "
+                    "قد تكون ملفات JavaScript لم تُحمّل أو أن المنصة غيّرت واجهة الدخول. "
+                    "تفاصيل الفحص: " + diagnostic
+                ),
+            }
+
+        await username_field.fill(username_value)
+        await password_field.fill(password_value)
+
+        # Submit through Enter; do not guess a submit selector.
+        await password_field.press("Enter")
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=20000)
+        except PlaywrightTimeoutError:
+            pass
+        await page.wait_for_timeout(5000)
+
+        current_url = page.url.lower()
+        body_text = (await page.locator("body").inner_text())[:5000].lower()
+
+        # Conservative success detection: URL changed away from login, and
+        # credential form is no longer visible. Never claim success otherwise.
+        login_form_visible = (
+            await username_field.count() > 0
+            and await password_field.count() > 0
+            and await username_field.first.is_visible()
+            and await password_field.first.is_visible()
+        )
+
+        failure_words = [
+            "invalid", "incorrect", "wrong password",
+            "ユーザー名またはパスワード", "اسم المستخدم أو كلمة المرور",
+            "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
+        ]
+        if any(word in body_text for word in failure_words):
+            await context.close()
+            await browser.close()
+            await playwright.stop()
+            return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
+
+        if login_form_visible or "login" in current_url:
+            await context.close()
+            await browser.close()
+            await playwright.stop()
+            return {
+                "ok": False,
+                "reason": "ما زالت صفحة تسجيل الدخول ظاهرة؛ لم يتم تأكيد الدخول.",
+            }
+
+        # Financial Culture landing page has two choices in the supplied
+        # walkthrough. Click only the exact "ابدأ"/"Start" control, never "لعبة".
+        if selected_course == "course_finance":
+            start_button = page.get_by_role(
+                "button", name=re.compile(r"^\\s*(ابدأ|Start)\\s*$", re.IGNORECASE)
+            )
+            if await start_button.count() > 0:
+                await start_button.first.click(timeout=10000)
+                await page.wait_for_timeout(2000)
+
+        SESSIONS[user_id] = {
+            "playwright": playwright,
+            "browser": browser,
+            "context": context,
+            "page": page,
+            "browser_name": browser_name,
+        }
+        return {"ok": True, "url": page.url, "browser": browser_name}
+
+    except Exception:
+        if context:
+            try:
+                await context.close()
+            except Exception:
+                pass
+        if browser:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        try:
+            await playwright.stop()
+        except Exception:
+            pass
+        raise
+
+
+async def close_user_session(user_id: int):
+    session = SESSIONS.pop(user_id, None)
+    if not session:
+        return
+
+    for key in ("context", "browser"):
+        item = session.get(key)
+        if item:
+            try:
+                await item.close()
+            except Exception:
+                pass
+
+    playwright = session.get("playwright")
+    if playwright:
+        try:
+            await playwright.stop()
+        except Exception:
+            pass
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    error = context.error
+    logger.error("Unhandled Telegram update error: %s", type(error).__name__, exc_info=error)
+    try:
+        ADMIN_LOGS.append(
+            f"{datetime.now(timezone.utc).isoformat()} — {type(error).__name__}: {str(error)[:250]}"
+        )
+        del ADMIN_LOGS[:-100]
+    except Exception:
+        pass
+
+
+async def post_shutdown(application: Application):
+    for user_id in list(SESSIONS.keys()):
+        await close_user_session(user_id)
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN غير موجود في متغيرات البيئة.")
+
+    with db_connect():
+        pass
+
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .connect_timeout(20)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(20)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("admin", admin_command))
+    async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        for key in ("admin_action", "broadcast_text", "credential_step", "username"):
+            context.user_data.pop(key, None)
+        await update.effective_message.reply_text("تم إلغاء العملية الحالية.")
+
+    app.add_handler(CommandHandler("cancel", cancel_command))
+    app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, credential_handler)
+    )
+    app.add_error_handler(error_handler)
+
+    logger.info("Qureo Meta bot started")
+    ADMIN_LOGS.append(f"{datetime.now(timezone.utc).isoformat()} — بدأ تشغيل البوت")
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
+
+
+if __name__ == "__main__":
+    main()
