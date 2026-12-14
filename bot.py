@@ -203,7 +203,22 @@ async def notify_admin_diagnostic(bot, stage: str, error, status=None,
     )
     del ADMIN_LOGS[:-100]
     try:
-        await bot.send_message(chat_id=ADMIN_ID, text=report[:3900])
+        # Telegram text messages are limited to 4096 characters. Split long
+        # diagnostics into readable chunks with a safety margin.
+        chunks = []
+        remaining = report
+        while remaining:
+            if len(remaining) <= 3500:
+                chunks.append(remaining)
+                break
+            cut = remaining.rfind("\\n", 0, 3500)
+            if cut < 1000:
+                cut = 3500
+            chunks.append(remaining[:cut])
+            remaining = remaining[cut:].lstrip("\\n")
+        for index, chunk in enumerate(chunks, start=1):
+            prefix = f"📄 جزء {index}/{len(chunks)}\\n" if len(chunks) > 1 else ""
+            await bot.send_message(chat_id=ADMIN_ID, text=prefix + chunk)
         return True
     except Exception as send_error:
         logger.warning("Could not send admin diagnostic notification: %s",
@@ -1437,7 +1452,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 )
                 await status_message.edit_text(
                     "⚠️ لم أتمكن من تأكيد تسجيل الدخول.\n\n"
-                    f"السبب: {result['reason']}\n\n"
+                    f"السبب: {str(result.get('reason', 'سبب غير محدد'))[:2800]}\n\n"
                     "تأكد من البيانات، وإذا ظهرت حماية تحقق أو CAPTCHA "
                     "أكملها يدويًا على المنصة؛ البوت لا يتجاوز أنظمة الحماية.",
                     reply_markup=main_menu_keyboard(),
