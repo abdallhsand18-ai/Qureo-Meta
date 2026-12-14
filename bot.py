@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import zipfile
+import shutil
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 from contextlib import contextmanager
@@ -74,28 +75,53 @@ COURSE_NAMES = {
 
 
 def prepare_brand_assets():
-    """Extract the supplied image pack once at startup, if it has been uploaded."""
+    """Prepare image assets from either the ZIP pack or images uploaded at repo root."""
     root = os.path.dirname(__file__)
     archive = os.path.join(root, "qureo_assets.zip")
     assets_dir = os.path.join(root, "assets")
-    if not os.path.isfile(archive):
-        return
     os.makedirs(assets_dir, exist_ok=True)
-    try:
-        with zipfile.ZipFile(archive, "r") as bundle:
-            for item in bundle.infolist():
-                name = item.filename.replace("\\", "/")
-                if not name.startswith("assets/") or item.is_dir():
-                    continue
-                filename = os.path.basename(name)
-                if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
-                    continue
-                destination = os.path.join(assets_dir, filename)
-                with bundle.open(item) as source, open(destination, "wb") as target:
-                    target.write(source.read())
-        logger.info("Qureo Meta brand assets are ready")
-    except Exception as exc:
-        logger.warning("Could not extract Qureo Meta brand assets: %s", type(exc).__name__)
+
+    # ZIP upload is optional: GitHub may contain the extracted image files instead.
+    if os.path.isfile(archive):
+        try:
+            with zipfile.ZipFile(archive, "r") as bundle:
+                for item in bundle.infolist():
+                    name = item.filename.replace("\\", "/")
+                    if not name.startswith("assets/") or item.is_dir():
+                        continue
+                    filename = os.path.basename(name)
+                    if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+                        continue
+                    destination = os.path.join(assets_dir, filename)
+                    with bundle.open(item) as source, open(destination, "wb") as target:
+                        shutil.copyfileobj(source, target)
+            logger.info("Extracted Qureo Meta image pack")
+        except Exception as exc:
+            logger.warning("Could not extract Qureo Meta image pack: %s", type(exc).__name__)
+
+    # Current repository layout stores the JPGs beside bot.py. Copy them into
+    # assets/ because the Telegram photo helpers read from that directory.
+    expected_images = (
+        "welcome.jpg", "grade.jpg", "courses.jpg",
+        "username.jpg", "password.jpg", "completion.jpg",
+        "brand_sheet.jpg",
+    )
+    copied = 0
+    for filename in expected_images:
+        source = os.path.join(root, filename)
+        destination = os.path.join(assets_dir, filename)
+        if os.path.isfile(source) and not os.path.isfile(destination):
+            try:
+                shutil.copy2(source, destination)
+                copied += 1
+            except OSError as exc:
+                logger.warning("Could not copy brand asset %s: %s", filename, type(exc).__name__)
+
+    available = [name for name in expected_images if os.path.isfile(os.path.join(assets_dir, name))]
+    logger.info(
+        "Qureo Meta brand assets ready: %s available, %s copied from repository root",
+        len(available), copied,
+    )
 
 
 def is_private(update: Update) -> bool:
@@ -862,10 +888,25 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def safe_edit(query, text: str, reply_markup=None, **kwargs):
     try:
-        await query.edit_message_text(text, reply_markup=reply_markup, **kwargs)
-    except Exception as exc:
-        if "Message is not modified" not in str(exc):
-            raise
+        return await query.edit_message_text(text, reply_markup=reply_markup, **kwargs)
+    except BadRequest as exc:
+        error_text = str(exc).lower()
+        if "message is not modified" in error_text:
+            return None
+
+        # Telegram photo messages have captions, not editable text. When a
+        # button opens a text-only admin/menu screen, send the replacement
+        # message and remove the old photo message instead of crashing.
+        if "there is no text in the message to edit" in error_text:
+            sent = await query.message.reply_text(
+                text, reply_markup=reply_markup, **kwargs
+            )
+            try:
+                await query.message.delete()
+            except Exception:
+                pass
+            return sent
+        raise
 
 
 async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TYPE):
