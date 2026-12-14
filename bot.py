@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import zipfile
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 from contextlib import contextmanager
@@ -70,6 +71,31 @@ COURSE_NAMES = {
     "course_py": "Python - تانية ثانوي",
     "course_finance": "الثقافة المالية - تانية ثانوي",
 }
+
+
+def prepare_brand_assets():
+    """Extract the supplied image pack once at startup, if it has been uploaded."""
+    root = os.path.dirname(__file__)
+    archive = os.path.join(root, "qureo_assets.zip")
+    assets_dir = os.path.join(root, "assets")
+    if not os.path.isfile(archive):
+        return
+    os.makedirs(assets_dir, exist_ok=True)
+    try:
+        with zipfile.ZipFile(archive, "r") as bundle:
+            for item in bundle.infolist():
+                name = item.filename.replace("\\", "/")
+                if not name.startswith("assets/") or item.is_dir():
+                    continue
+                filename = os.path.basename(name)
+                if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+                    continue
+                destination = os.path.join(assets_dir, filename)
+                with bundle.open(item) as source, open(destination, "wb") as target:
+                    target.write(source.read())
+        logger.info("Qureo Meta brand assets are ready")
+    except Exception as exc:
+        logger.warning("Could not extract Qureo Meta brand assets: %s", type(exc).__name__)
 
 
 def is_private(update: Update) -> bool:
@@ -1995,6 +2021,8 @@ async def post_shutdown(application: Application):
 def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN غير موجود في متغيرات البيئة.")
+
+    prepare_brand_assets()
 
     with db_connect():
         pass
