@@ -1211,7 +1211,7 @@ async def replace_query_with_photo(query, image_name: str, caption: str, reply_m
     """Replace a menu message with a photo banner without changing its buttons."""
     image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
     if not os.path.isfile(image_path):
-        return await query.edit_message_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+        return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
     try:
         with open(image_path, "rb") as image_file:
             sent = await query.message.reply_photo(
@@ -1225,7 +1225,7 @@ async def replace_query_with_photo(query, image_name: str, caption: str, reply_m
         return sent
     except Exception as exc:
         logger.warning("Could not replace menu with image %s: %s", image_name, type(exc).__name__)
-        return await query.edit_message_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+        return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
