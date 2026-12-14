@@ -1125,6 +1125,42 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "أمر إدارة غير معروف.", reply_markup=admin_keyboard())
 
 
+async def send_brand_photo(message, image_name: str, caption: str, reply_markup=None, parse_mode=None):
+    """Send a local Qureo Meta banner; fall back to text if the asset is not installed."""
+    image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
+    if os.path.isfile(image_path):
+        try:
+            with open(image_path, "rb") as image_file:
+                return await message.reply_photo(
+                    photo=image_file, caption=caption,
+                    reply_markup=reply_markup, parse_mode=parse_mode,
+                )
+        except Exception as exc:
+            logger.warning("Could not send brand image %s: %s", image_name, type(exc).__name__)
+    return await message.reply_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+
+
+async def replace_query_with_photo(query, image_name: str, caption: str, reply_markup=None, parse_mode=None):
+    """Replace a menu message with a photo banner without changing its buttons."""
+    image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
+    if not os.path.isfile(image_path):
+        return await query.edit_message_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+    try:
+        with open(image_path, "rb") as image_file:
+            sent = await query.message.reply_photo(
+                photo=image_file, caption=caption,
+                reply_markup=reply_markup, parse_mode=parse_mode,
+            )
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        return sent
+    except Exception as exc:
+        logger.warning("Could not replace menu with image %s: %s", image_name, type(exc).__name__)
+        return await query.edit_message_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     record_user(update.effective_user)
     if is_banned(update.effective_user.id if update.effective_user else None):
@@ -1140,7 +1176,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data.clear()
-    await update.effective_message.reply_text(
+    await send_brand_photo(
+        update.effective_message, "welcome.jpg",
         "╔════════════════════╗\n"
         "     ✨ *QUREO META* 🤖\n"
         "╚════════════════════╝\n\n"
@@ -1162,9 +1199,9 @@ async def show_grade(query):
         ],
         [InlineKeyboardButton("↩️ رجوع", callback_data="back_school")],
     ]
-    await query.edit_message_text(
-        "🎓 *اختيار الصف الدراسي*\n\n"
-        "حدد الصف الدراسي لعرض المواد المتاحة:",
+    await replace_query_with_photo(
+        query, "grade.jpg",
+        "🎓 *اختيار الصف الدراسي*\n\nحدد الصف الدراسي لعرض المواد المتاحة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode="Markdown",
     )
@@ -1186,9 +1223,9 @@ async def show_courses(query, grade):
         ]
 
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
-    await query.edit_message_text(
-        "📚 *المواد الدراسية*\n\n"
-        "اختر المادة التي تريد فتحها:",
+    await replace_query_with_photo(
+        query, "courses.jpg",
+        "📚 *المواد الدراسية*\n\nاختر المادة التي تريد فتحها:",
         reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown",
     )
@@ -1196,10 +1233,9 @@ async def show_courses(query, grade):
 
 async def ask_username(message, context):
     context.user_data["credential_step"] = "username"
-    await message.reply_text(
-        "🔐 *تسجيل الدخول إلى QUREO*\n\n"
-        "اكتب اسم المستخدم الخاص بحسابك الآن.\n"
-        "📌 أرسل البيانات في هذه المحادثة الخاصة فقط.",
+    await send_brand_photo(
+        message, "username.jpg",
+        "🔐 *تسجيل الدخول إلى QUREO*\n\nاكتب اسم المستخدم الخاص بحسابك الآن.\n📌 أرسل البيانات في هذه المحادثة الخاصة فقط.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("❌ إلغاء", callback_data="cancel_login")]
@@ -1297,7 +1333,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data.startswith("course_"):
         context.user_data["course"] = data
-        await query.edit_message_text(
+        await replace_query_with_photo(query, "courses.jpg",
             "✅ *تم اختيار الكورس*\n\n"
             f"🏫 المدرسة: {SCHOOL_NAMES.get(context.user_data.get('school'), 'غير محدد')}\n"
             f"🎓 الصف: {'أولى ثانوي' if context.user_data.get('grade') == 'grade_1' else 'تانية ثانوي'}\n"
@@ -1398,7 +1434,8 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         context.user_data["username"] = value
         context.user_data["credential_step"] = "password"
-        await message.reply_text(
+        await send_brand_photo(
+            message, "password.jpg",
             "🔑 تمام. اكتب كلمة مرور حساب QUREO الآن.\n\n"
             "⚠️ لا تستخدم كلمة مرور تستعملها في مواقع أخرى. "
             "سيحاول البوت حذف رسالة كلمة المرور بعد استلامها."
