@@ -13,6 +13,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -976,7 +977,25 @@ async def ask_username(message, context):
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+
+    # Acknowledge the callback quickly. Telegram callbacks can expire if the
+    # update was delayed; an expired callback must not abort the button action.
+    try:
+        await query.answer()
+    except BadRequest as exc:
+        error_text = str(exc).lower()
+        if "query is too old" in error_text or "query id is invalid" in error_text:
+            logger.warning(
+                "Expired Telegram callback query; continuing button handler: %s",
+                str(exc)[:250],
+            )
+            ADMIN_LOGS.append(
+                f"{datetime.now(timezone.utc).isoformat()} — Callback expired: {str(exc)[:180]}"
+            )
+            del ADMIN_LOGS[:-100]
+        else:
+            raise
+
     data = query.data or ""
 
     if not data.startswith("admin_") and is_banned(update.effective_user.id if update.effective_user else None):
