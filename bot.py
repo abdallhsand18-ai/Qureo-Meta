@@ -1601,16 +1601,22 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 user_id, username, password, selected_course
             )
             if result["ok"]:
-                await status_message.edit_text(
-                    "✅ *تم الوصول إلى صفحة حساب QUREO*\n\n"
+                await send_brand_photo(
+                    status_message,
+                    "completion.jpg",
+                    "✅ *تم الوصول إلى صفحة حساب QUREO بنجاح*\n\n"
                     "📚 الكورس المختار: "
-                    f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n\n"
-                    f"المتصفح المستخدم: {result.get('browser', 'غير معروف')}\\n"
-                    "تم الاحتفاظ بجلسة المتصفح مؤقتًا في ذاكرة البوت.\n"
-                    "الخطوة التالية هي فحص واجهة الكورس والفصل لتحديد عناصره الفعلية.",
+                    f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n"
+                    f"🌐 المتصفح: {result.get('browser', 'غير معروف')}\n\n"
+                    "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت.\n"
+                    "يمكنك متابعة الخطوات المتاحة من الأزرار بالأسفل.",
                     parse_mode="Markdown",
                     reply_markup=main_menu_keyboard(),
                 )
+                try:
+                    await status_message.delete()
+                except Exception:
+                    pass
             else:
                 await notify_admin_diagnostic(
                     context.bot,
