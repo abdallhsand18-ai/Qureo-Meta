@@ -1417,8 +1417,16 @@ async def login_to_qureo(
                     **launch_options
                 )
                 candidate_context = await candidate_browser.new_context(
-                    viewport={"width": 1365, "height": 900},
-                    locale="en-US",
+                    # QUREO's asset URLs load correctly on the user's Android
+                    # browser. Start with a normal mobile Chrome profile so the
+                    # portal receives a mobile UA, viewport and touch settings.
+                    user_agent=ANDROID_USER_AGENT,
+                    viewport={"width": 412, "height": 915},
+                    device_scale_factor=2,
+                    is_mobile=True,
+                    has_touch=True,
+                    locale="ar-EG",
+                    timezone_id="Africa/Cairo",
                     accept_downloads=True,
                     java_script_enabled=True,
                 )
@@ -1501,6 +1509,36 @@ async def login_to_qureo(
                     f"{str(retry_error)[:220]}"
                 )
 
+            mobile_failure_diagnostic = ""
+            if not asset_state.get("assetsReady", True):
+                mobile_failure_diagnostic = await format_page_diagnostics(page, diagnostics)
+
+                # If the mobile profile still receives HTML for JS bundles,
+                # make one clean desktop-profile attempt in the same free host.
+                # This tests whether the portal/CDN varies its response by UA
+                # or mobile hints; it does not use a proxy or bypass access rules.
+                try:
+                    await context.close()
+                    context = await browser.new_context(
+                        viewport={"width": 1365, "height": 900},
+                        locale="en-US",
+                        accept_downloads=True,
+                        java_script_enabled=True,
+                    )
+                    page = await context.new_page()
+                    diagnostics = attach_page_diagnostics(page)
+                    response = await goto_with_retry(page, entry_url, timeout_ms=45000)
+                    desktop_state = await wait_for_application_assets(
+                        page, diagnostics, settle_ms=3500
+                    )
+                    asset_state = desktop_state
+                    cache_retry_note += " تم اختبار ملف تعريف Chrome المكتبي بعد ملف Android."
+                except Exception as desktop_error:
+                    cache_retry_note += (
+                        " تعذر اختبار ملف Chrome المكتبي: "
+                        f"{type(desktop_error).__name__}: {str(desktop_error)[:180]}"
+                    )
+
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
                 direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
@@ -1514,19 +1552,22 @@ async def login_to_qureo(
                     "ok": False,
                     "reason": (
                         "وصل Chrome إلى صفحة QUREO، لكن خادم الملفات أعاد HTML "
-                        "بدل JavaScript حتى بعد إعادة المحاولة وتعطيل كاش المتصفح. "
-                        "هذا ليس خللًا في أزرار البوت أو بيانات الدخول؛ الاستجابة "
-                        "نفسها تحتاج مقارنة بين طلب السكربت وفتح الملف مباشرة، ثم مراجعة مسار "
-                        "التوجيه ومصدر الملفات؛ ترويسة CloudFront وحدها لا تثبت السبب الأصلي. "
+                        "بدل JavaScript بعد اختبار ملف Android، وتعطيل الكاش، "
+                        "ثم ملف Chrome المكتبي. هذا يثبت أن فتح المستند وحده لا يعني "
+                        "أن تطبيق QUREO اكتمل تحميله. لا يمكن إصلاح جسم HTML بتغيير MIME. "
+                        "يلزم مراجعة مسار استجابة ملفات الأصول من جهة الموقع أو تجربة "
+                        "بيئة استضافة مختلفة مجانية إذا كان الرد مرتبطًا بعنوان IP الخاص بالاستضافة. "
                         + cache_retry_note
-                        + " تفاصيل الفحص: "
-                        + browser_diagnostic[:1550]
+                        + " تفاصيل آخر فحص: "
+                        + browser_diagnostic[:1250]
+                        + " | فشل ملف Android: "
+                        + mobile_failure_diagnostic[:700]
                         + " | تفاصيل المحاولة الأولى: "
-                        + first_attempt_diagnostic[:500]
+                        + first_attempt_diagnostic[:400]
                         + " | فحص استجابات المتصفح: "
-                        + " | ".join(direct_asset_checks[:3])[:450]
+                        + " | ".join(direct_asset_checks[:3])[:400]
                         + " | مقارنة فتح الملفات مباشرة في Chrome: "
-                        + " | ".join(direct_navigation_checks[:3])[:850]
+                        + " | ".join(direct_navigation_checks[:3])[:700]
                     ),
                 }
 
