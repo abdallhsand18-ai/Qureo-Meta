@@ -1343,12 +1343,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if not is_private(update):
-        await query.edit_message_text("🔒 استخدم البوت في محادثة خاصة.")
+        await safe_edit(query, "🔒 استخدم البوت في محادثة خاصة.")
         return
 
     if data == "restart":
         context.user_data.clear()
-        await query.edit_message_text(
+        await safe_edit(query, 
             "✨ *QUREO META* 🤖\n\n🏫 اختر نوع المدرسة:",
             reply_markup=home_keyboard(),
             parse_mode="Markdown",
@@ -1356,7 +1356,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "back_school":
-        await query.edit_message_text(
+        await safe_edit(query, 
             "اختر نوع المدرسة:",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🏫 حكومي عربي", callback_data="school_ar"),
@@ -1372,7 +1372,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "cancel_login":
         context.user_data.pop("credential_step", None)
         context.user_data.pop("username", None)
-        await query.edit_message_text(
+        await safe_edit(query, 
             "تم إلغاء تسجيل الدخول. يمكنك البدء من جديد.",
             reply_markup=main_menu_keyboard(),
         )
@@ -1382,7 +1382,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await close_user_session(update.effective_user.id)
         context.user_data.pop("credential_step", None)
         context.user_data.pop("username", None)
-        await query.edit_message_text(
+        await safe_edit(query, 
             "🧹 تم إنهاء جلسة المتصفح وحذف بيانات الجلسة المؤقتة.",
             reply_markup=main_menu_keyboard(),
         )
