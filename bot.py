@@ -593,7 +593,7 @@ async def diagnose_origin_from_python():
         return_exceptions=True,
     )
     lines.extend(str(item) for item in results)
-    return "\\n".join(lines)[:2400]
+    return "\n".join(lines)[:2400]
 
 
 async def probe_javascript_assets(page, browser_context=None, diagnostics=None, limit=8):
