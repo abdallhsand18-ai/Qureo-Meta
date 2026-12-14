@@ -1,13 +1,15 @@
-FROM mcr.microsoft.com/playwright/python:v1.65.3-noble
+QUREO META - IMAGE ASSETS
 
-ENV PYTHONUNBUFFERED=1
+Upload qureo_assets.zip to the ROOT of the GitHub repository, beside bot.py.
+The updated bot.py extracts the images into the assets/ folder automatically at startup.
 
-WORKDIR /app
+Image mapping:
+welcome.jpg      - /start welcome banner
+grade.jpg        - school grade selection
+courses.jpg      - course selection
+username.jpg     - username entry
+password.jpg     - password entry (general brand banner)
+completion.jpg   - reserved for a genuine course-completion screen
+brand_sheet.jpg  - logo/style reference sheet
 
-COPY requirements.txt .
-
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY . .
-
-CMD ["python", "bot.py"]
+All existing Telegram buttons and callback_data remain unchanged.
