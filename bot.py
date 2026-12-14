@@ -907,8 +907,18 @@ async def safe_edit(query, text: str, reply_markup=None, **kwargs):
     """Edit text messages or photo captions without removing the banner."""
     try:
         if getattr(query.message, "photo", None):
-            return await query.edit_message_caption(
-                caption=text, reply_markup=reply_markup, **kwargs
+            if len(text) <= 1000:
+                return await query.edit_message_caption(
+                    caption=text, reply_markup=reply_markup, **kwargs
+                )
+            # Telegram captions are limited to 1024 characters. Keep the
+            # banner visible and put long reports in a separate text message.
+            await query.edit_message_caption(
+                caption="📋 التقرير التفصيلي في الرسالة التالية.",
+                reply_markup=None,
+            )
+            return await query.message.reply_text(
+                text, reply_markup=reply_markup, **kwargs
             )
         return await query.edit_message_text(text, reply_markup=reply_markup, **kwargs)
     except BadRequest as exc:
