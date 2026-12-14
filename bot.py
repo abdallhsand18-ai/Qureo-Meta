@@ -34,6 +34,8 @@ TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 8010070815
 DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
 ADMIN_LOGS = []
+_ERROR_NOTIFY_LAST = {}
+ERROR_NOTIFY_INTERVAL = 60
 
 QUREO = "https://me-portal.qureo.education/login"
 SPX = "https://egy.app.spx-learning-square.com/login"
@@ -102,6 +104,136 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
     else:
         cause = "خطأ غير مصنف تلقائيًا؛ أرفقنا نوع الاستثناء ونصه ومرحلة حدوثه لتحديده من السجل."
     return f"المرحلة: {stage}\nالتفسير المحتمل: {cause}\nالاستثناء: {type(exc).__name__}: {raw[:900]}"
+
+
+def redact_diagnostic_text(value: str) -> str:
+    """Remove tokens and credential-like values before sending diagnostics."""
+    text = str(value or "")
+    if TOKEN:
+        text = text.replace(TOKEN, "[مخفي]")
+    text = re.sub(
+        r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
+        r"\1\2[مخفي]",
+        text,
+    )
+    text = re.sub(r"(https?://[^\s?#]+)[?#][^\s]*", r"\1?[مخفي]", text)
+    return text[:2600]
+
+
+def diagnose_failure(error, stage: str, status=None):
+    """Return a concise Arabic cause and recovery recommendation."""
+    raw = redact_diagnostic_text(str(error) or type(error).__name__)
+    low = raw.lower()
+    name = type(error).__name__ if isinstance(error, BaseException) else "OperationFailed"
+
+    if status is not None and isinstance(status, int):
+        if status in (401, 403):
+            return ("رفض HTTP من الموقع", "الخادم رفض الطلب أو يتطلب صلاحية/جلسة صالحة.",
+                    "تحقق من إتاحة الموقع من الاستضافة. إذا استمر الرفض، راجع صلاحيات الموقع.")
+        if status == 404:
+            return ("صفحة أو ملف غير موجود (HTTP 404)", "المسار المطلوب غير موجود أو تغيّر.",
+                    "راجع رابط الصفحة ومسار ملفات الأصول؛ لا تغيّر MIME يدويًا.")
+        if status >= 500:
+            return (f"خطأ خادم HTTP {status}", "الخادم أو خدمة توزيع المحتوى لم تُكمل الطلب.",
+                    "أعد المحاولة بعد قليل، وإذا تكرر أرسل التقرير لمسؤول المنصة.")
+    if "query is too old" in low or "query id is invalid" in low:
+        return ("انتهاء مهلة ضغطة زر Telegram", "وصل تحديث الزر بعد انتهاء صلاحية Callback Query.",
+                "تم تجاوز الخطأ بأمان؛ أعد الضغط على الزر إذا لم يظهر التغيير.")
+    if "conflict" in low or "409" in low:
+        return ("تعارض جلسات Telegram (409)", "هناك أكثر من نسخة تستخدم التوكن نفسه مع polling.",
+                "أوقف النسخة المكررة واترك نسخة واحدة فقط تعمل.")
+    if "badrequest" in name.lower() or "telegram" in name.lower():
+        if any(x in low for x in ("network", "timeout", "timed out", "connect")):
+            return ("اتصال Telegram", "انقطع الاتصال بخوادم Telegram أو تأخر الرد.",
+                    "تحقق من اتصال الاستضافة بالإنترنت واترك polling يعيد المحاولة.")
+        return ("خطأ Telegram API", "رفض Telegram الطلب أو لم يعد التحديث/الرسالة صالحًا.",
+                "راجع التفاصيل الأصلية؛ أخطاء الرسائل القديمة يمكن تجاهلها، وغير ذلك يحتاج مراجعة الطلب.")
+    if "text/html" in low and ("javascript" in low or ".js" in low or "module script" in low):
+        return ("فشل تحميل JavaScript في QUREO",
+                "المتصفح طلب ملف JavaScript لكن الخادم أعاد HTML؛ الخلل في تسليم الملف أو مساره وليس مجرد قيمة MIME.",
+                "تمت إعادة المحاولة دون كاش. إذا استمر، يلزم فحص مسار الملف ومصدر الاستجابة لدى المنصة؛ تغيير MIME وحده لا يصلح محتوى HTML.")
+    if any(x in low for x in ("executable doesn't exist", "browser_type.launch", "chrome", "chromium")):
+        return ("فشل تشغيل Chrome", "المتصفح غير مثبت أو تعذر تشغيله بسبب مسار/اعتماديات النظام.",
+                "راجع سجل بناء EthioDeploy وتأكد من نجاح تثبيت Chrome واعتمادياته ثم أعد النشر.")
+    if any(x in low for x in ("timeout", "timed out")):
+        return ("انتهاء مهلة التحميل", "الصفحة أو أحد مواردها تأخر عن المهلة المحددة.",
+                "أعد المحاولة وافحص اتصال الاستضافة واستجابات HTTP وملفات JavaScript.")
+    if any(x in low for x in ("err_name_not_resolved", "dns", "name_not_resolved")):
+        return ("مشكلة DNS", "تعذر تحويل اسم الموقع إلى عنوان IP من بيئة الاستضافة.",
+                "تحقق من DNS واتصال EthioDeploy بالإنترنت ثم أعد المحاولة.")
+    if any(x in low for x in ("err_connection", "connection refused", "connection reset", "network")):
+        return ("مشكلة اتصال بالشبكة", "تعذر إنشاء الاتصال بالموقع أو انقطع أثناء التحميل.",
+                "تحقق من حالة الموقع واتصال الاستضافة ثم أعد المحاولة.")
+    if any(x in low for x in ("ssl", "certificate", "cert_")):
+        return ("مشكلة شهادة اتصال آمن", "فشل التحقق من شهادة TLS/SSL.",
+                "تأكد من تحديث شهادات CA واعتماديات النظام في بيئة الاستضافة.")
+    if any(x in low for x in ("invalid", "incorrect", "wrong password", "بيانات الدخول غير صحيحة")):
+        return ("فشل تسجيل الدخول", "المنصة رفضت بيانات الدخول أو أبقت نموذج الدخول ظاهرًا.",
+                "تحقق من اسم المستخدم وكلمة المرور يدويًا. لن تُرسل بيانات الدخول في التقرير.")
+    return ("خطأ غير مصنف", "لم تطابق الرسالة نمطًا معروفًا؛ التفاصيل الأصلية مرفقة بعد إخفاء البيانات الحساسة.",
+            "راجع المرحلة والتفاصيل، ثم أرسل التقرير مع سجل الاستضافة عند الحاجة.")
+
+
+async def notify_admin_diagnostic(bot, stage: str, error, status=None,
+                                  state="ما زالت المشكلة قائمة", extra: str = "",
+                                  category_key: str | None = None):
+    """Send a rate-limited Arabic incident report to the owner."""
+    title, cause, solution = diagnose_failure(error, stage, status)
+    raw = redact_diagnostic_text(str(error) or type(error).__name__)
+    key = category_key or f"{title}:{stage}:{raw[:100]}"
+    now = datetime.now(timezone.utc).timestamp()
+    if now - _ERROR_NOTIFY_LAST.get(key, 0) < ERROR_NOTIFY_INTERVAL:
+        return False
+    _ERROR_NOTIFY_LAST[key] = now
+
+    report = (
+        "🚨 تقرير تشخيص تلقائي — Qureo Meta\n\n"
+        f"🔎 نوع الخطأ: {title}\n"
+        f"📍 المرحلة: {stage}\n"
+        f"🧩 السبب المحتمل: {cause}\n"
+        f"🛠 طريقة الحل: {solution}\n"
+        f"📌 حالة المشكلة: {state}\n"
+        f"🧾 التفاصيل الأصلية: {raw[:850]}"
+    )
+    if extra:
+        report += "\n\n📊 تفاصيل إضافية:\n" + redact_diagnostic_text(extra)[:1250]
+
+    ADMIN_LOGS.append(
+        f"{datetime.now(timezone.utc).isoformat()} — {title} | {stage} | {state}"
+    )
+    del ADMIN_LOGS[:-100]
+    try:
+        await bot.send_message(chat_id=ADMIN_ID, text=report[:3900])
+        return True
+    except Exception as send_error:
+        logger.warning("Could not send admin diagnostic notification: %s",
+                       type(send_error).__name__)
+        return False
+
+
+async def goto_with_retry(page, url: str, timeout_ms: int = 45000):
+    """Retry one transient navigation failure without changing site requests."""
+    for attempt in range(2):
+        try:
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            if response and response.status not in (408, 425, 429, 500, 502, 503, 504):
+                return response
+            if attempt == 1:
+                return response
+            logger.warning("Transient HTTP %s while opening %s; retrying once",
+                           response.status if response else "no response", safe_page_url(url))
+        except Exception as exc:
+            low = str(exc).lower()
+            transient = any(token in low for token in (
+                "timeout", "timed out", "err_connection_reset",
+                "err_connection_closed", "err_network_changed",
+                "err_timed_out", "err_empty_response",
+            ))
+            if not transient or attempt == 1:
+                raise
+            logger.warning("Transient navigation error; retrying once: %s", type(exc).__name__)
+        await page.wait_for_timeout(1200)
+    return None
 
 
 def attach_page_diagnostics(page):
@@ -319,20 +451,20 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
     """
     wait_notes = []
     try:
-        await page.wait_for_load_state("load", timeout=25000)
+        await page.wait_for_load_state("load", timeout=18000)
         wait_notes.append("حدث load")
     except PlaywrightTimeoutError:
-        wait_notes.append("انتهت مهلة حدث load")
+        wait_notes.append("انتهت مهلة load؛ سيتم تقييم المستند والسكربتات دون انتظار الشبكة بلا نهاية")
 
     try:
         await page.wait_for_function(
             "() => document.readyState === 'complete'",
-            timeout=10000,
+            timeout=7000,
         )
     except PlaywrightTimeoutError:
-        wait_notes.append("المستند لم يصل إلى complete")
+        wait_notes.append("المستند لم يصل إلى complete خلال المهلة")
 
-    await page.wait_for_timeout(settle_ms)
+    await page.wait_for_timeout(min(settle_ms, 2200))
     # Wait for inspection of the exact responses Chrome received. This avoids
     # declaring the assets healthy before asynchronous body checks complete.
     pending = list(diagnostics.get("pending_tasks", set()))
@@ -844,7 +976,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             )
             probe_page = await probe_context.new_page()
             diagnostics = attach_page_diagnostics(probe_page)
-            response = await probe_page.goto(QUREO, wait_until="domcontentloaded", timeout=60000)
+            response = await goto_with_retry(probe_page, QUREO, timeout_ms=45000)
             asset_state = await wait_for_application_assets(probe_page, diagnostics, settle_ms=3500)
             direct_asset_checks = await probe_javascript_assets(probe_page, probe_context, diagnostics)
             status = response.status if response else "لا توجد استجابة HTTP"
@@ -867,10 +999,18 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                    else "⚠️ راجع تفاصيل MIME وأخطاء Console؛ HTTP 200 وحده لا يثبت تحميل JavaScript.")
             )
         except Exception as exc:
+            detail = explain_browser_error(exc, "فحص QUREO من لوحة الإدارة")
+            await notify_admin_diagnostic(
+                context.bot,
+                "فحص QUREO من لوحة الإدارة",
+                exc,
+                state="فشل الفحص؛ يلزم مراجعة إعدادات المتصفح أو الشبكة",
+                extra=detail,
+            )
             text = (
                 "❌ تعذر فحص QUREO باستخدام المتصفح.\n"
-                + explain_browser_error(exc, "فحص QUREO من لوحة الإدارة")
-                + "\n\nتأكد من تثبيت Google Chrome واعتمادياته في الاستضافة."
+                + detail
+                + "\n\nتم إرسال تقرير تشخيص للإدارة. تأكد من تثبيت Google Chrome واعتمادياته في الاستضافة."
             )[:3900]
         finally:
             if probe_context:
@@ -1211,6 +1351,13 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     reply_markup=main_menu_keyboard(),
                 )
             else:
+                await notify_admin_diagnostic(
+                    context.bot,
+                    "فتح QUREO / تسجيل الدخول",
+                    result.get("reason", "لم يتم تأكيد تسجيل الدخول"),
+                    state="لم يتم الوصول إلى جلسة صالحة؛ يحتاج مراجعة",
+                    category_key=f"qureo-result:{str(result.get('reason', ''))[:120]}",
+                )
                 await status_message.edit_text(
                     "⚠️ لم أتمكن من تأكيد تسجيل الدخول.\n\n"
                     f"السبب: {result['reason']}\n\n"
@@ -1221,6 +1368,13 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except Exception as exc:
             logger.exception("QUREO login flow failed (credentials omitted)")
             detail = explain_browser_error(exc, "معالجة تسجيل الدخول")
+            await notify_admin_diagnostic(
+                context.bot,
+                "معالجة تسجيل الدخول",
+                exc,
+                state="فشل التنفيذ؛ يلزم مراجعة التقرير",
+                extra=detail,
+            )
             await status_message.edit_text(
                 "❌ فشلت عملية فتح QUREO.\n\n" + detail[:3300],
                 reply_markup=main_menu_keyboard(),
@@ -1258,7 +1412,9 @@ async def login_to_qureo(
             candidate_context = None
             try:
                 candidate_browser = await browser_engine.launch(
-                    headless=True, **launch_options
+                    headless=True,
+                    args=["--disable-dev-shm-usage"],
+                    **launch_options
                 )
                 candidate_context = await candidate_browser.new_context(
                     viewport={"width": 1365, "height": 900},
@@ -1308,11 +1464,7 @@ async def login_to_qureo(
         # SPX is the separate entry point described for Financial Culture.
         # Other QUREO courses start from the QUREO portal.
         entry_url = SPX if selected_course == "course_finance" else QUREO
-        response = await page.goto(
-            entry_url,
-            wait_until="domcontentloaded",
-            timeout=60000,
-        )
+        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
         # QUREO is a client-rendered JavaScript application. Wait for the
         # document load event and inspect script resource/MIME failures before
         # searching for the login form.
@@ -1644,14 +1796,19 @@ async def close_user_session(user_id: int):
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     error = context.error
+    if error is None:
+        return
     logger.error("Unhandled Telegram update error: %s", type(error).__name__, exc_info=error)
-    try:
-        ADMIN_LOGS.append(
-            f"{datetime.now(timezone.utc).isoformat()} — {type(error).__name__}: {str(error)[:250]}"
-        )
-        del ADMIN_LOGS[:-100]
-    except Exception:
-        pass
+    stage = "معالجة تحديث Telegram"
+    if update and getattr(update, "callback_query", None):
+        stage = "معالجة ضغطة زر Telegram"
+    await notify_admin_diagnostic(
+        context.bot,
+        stage,
+        error,
+        state="تم تسجيل الخطأ؛ يستمر البوت إذا لم يكن الخطأ قاتلًا",
+        category_key=f"telegram:{type(error).__name__}:{str(error)[:100]}",
+    )
 
 
 async def post_shutdown(application: Application):
