@@ -110,7 +110,7 @@ def prepare_brand_assets():
     for filename in expected_images:
         source = os.path.join(root, filename)
         destination = os.path.join(assets_dir, filename)
-        if os.path.isfile(source) and not os.path.isfile(destination):
+        if os.path.isfile(source):
             try:
                 shutil.copy2(source, destination)
                 copied += 1
