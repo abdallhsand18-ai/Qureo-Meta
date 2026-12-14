@@ -1,15 +1,29 @@
 QUREO META - IMAGE ASSETS
 
-Upload qureo_assets.zip to the ROOT of the GitHub repository, beside bot.py.
-The updated bot.py extracts the images into the assets/ folder automatically at startup.
+The bot supports either of these repository layouts:
+
+1) Recommended: keep these image files in the repository root beside bot.py:
+   welcome.jpg
+   grade.jpg
+   courses.jpg
+   username.jpg
+   password.jpg
+   completion.jpg
+   brand_sheet.jpg
+
+   On startup, bot.py copies available images into assets/ automatically.
+
+2) Optional: upload qureo_assets.zip to the repository root. The ZIP should
+   contain the image files under assets/ (for example assets/welcome.jpg).
+   The bot extracts the ZIP at startup.
 
 Image mapping:
 welcome.jpg      - /start welcome banner
-grade.jpg        - school grade selection
+grade.jpg        - school/grade selection
 courses.jpg      - course selection
 username.jpg     - username entry
-password.jpg     - password entry (general brand banner)
-completion.jpg   - reserved for a genuine course-completion screen
+password.jpg     - password entry
+completion.jpg   - reserved; only use after a real lesson/course completion
 brand_sheet.jpg  - logo/style reference sheet
 
-All existing Telegram buttons and callback_data remain unchanged.
+All existing Telegram callback_data values and inline buttons are preserved.
