@@ -211,13 +211,13 @@ async def notify_admin_diagnostic(bot, stage: str, error, status=None,
             if len(remaining) <= 3500:
                 chunks.append(remaining)
                 break
-            cut = remaining.rfind("\\n", 0, 3500)
+            cut = remaining.rfind("\n", 0, 3500)
             if cut < 1000:
                 cut = 3500
             chunks.append(remaining[:cut])
-            remaining = remaining[cut:].lstrip("\\n")
+            remaining = remaining[cut:].lstrip("\n")
         for index, chunk in enumerate(chunks, start=1):
-            prefix = f"📄 جزء {index}/{len(chunks)}\\n" if len(chunks) > 1 else ""
+            prefix = f"📄 جزء {index}/{len(chunks)}\n" if len(chunks) > 1 else ""
             await bot.send_message(chat_id=ADMIN_ID, text=prefix + chunk)
         return True
     except Exception as send_error:
@@ -1340,7 +1340,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             context.user_data["broadcast_text"] = value
             context.user_data["admin_action"] = "broadcast_confirm"
             await message.reply_text(
-                "👀 معاينة الإعلان:\\n\\n" + value + "\\n\\nهل تريد إرساله للمستخدمين النشطين؟",
+                "👀 معاينة الإعلان:\n\n" + value + "\n\nهل تريد إرساله للمستخدمين النشطين؟",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("✅ تأكيد الإرسال", callback_data="admin_broadcast_confirm")],
                     [InlineKeyboardButton("❌ إلغاء", callback_data="admin_cancel_input")]
@@ -1436,7 +1436,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "✅ *تم الوصول إلى صفحة حساب QUREO*\n\n"
                     "📚 الكورس المختار: "
                     f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n\n"
-                    f"المتصفح المستخدم: {result.get('browser', 'غير معروف')}\\n"
+                    f"المتصفح المستخدم: {result.get('browser', 'غير معروف')}\n"
                     "تم الاحتفاظ بجلسة المتصفح مؤقتًا في ذاكرة البوت.\n"
                     "الخطوة التالية هي فحص واجهة الكورس والفصل لتحديد عناصره الفعلية.",
                     parse_mode="Markdown",
