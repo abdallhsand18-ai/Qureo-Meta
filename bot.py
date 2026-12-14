@@ -51,6 +51,8 @@ ANDROID_USER_AGENT = (
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
+BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
+BOT_STARTED_AT = datetime.now(timezone.utc)
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -740,8 +742,8 @@ def main_menu_keyboard():
 def home_keyboard():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🏫 حكومي عربي 🇪🇬", callback_data="school_ar"),
-            InlineKeyboardButton("🌍 لغات", callback_data="school_en"),
+            InlineKeyboardButton("🇪🇬 حكومي عربي", callback_data="school_ar"),
+            InlineKeyboardButton("🌍 مدارس لغات", callback_data="school_en"),
         ],
     ])
 
@@ -860,18 +862,28 @@ def is_owner(update: Update) -> bool:
 
 def admin_keyboard():
     maintenance = get_setting("maintenance", "0") == "1"
-    maintenance_label = "🟢 إيقاف وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats"),
-         InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0")],
-        [InlineKeyboardButton("🧭 الجلسات النشطة", callback_data="admin_sessions"),
-         InlineKeyboardButton("📜 سجل الإدارة", callback_data="admin_logs")],
-        [InlineKeyboardButton("📢 إرسال إعلان", callback_data="admin_broadcast")],
-        [InlineKeyboardButton("🌐 فحص QUREO", callback_data="admin_test"),
-         InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance")],
-        [InlineKeyboardButton("🛡 المشرفون", callback_data="admin_admins")],
-        [InlineKeyboardButton("🔄 تحديث اللوحة", callback_data="admin_home")]
-    ])
+    maintenance_label = "🟢 إيقاف الصيانة" if maintenance else "🛠 تشغيل الصيانة"
+    rows = [
+        [
+            InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats"),
+            InlineKeyboardButton("👥 إدارة المستخدمين", callback_data="admin_users:0"),
+        ],
+        [
+            InlineKeyboardButton("🖥 حالة النظام", callback_data="admin_system"),
+            InlineKeyboardButton("🧭 الجلسات", callback_data="admin_sessions"),
+        ],
+        [
+            InlineKeyboardButton("📜 سجل النشاط", callback_data="admin_logs"),
+            InlineKeyboardButton("🌐 فحص QUREO", callback_data="admin_test"),
+        ],
+        [
+            InlineKeyboardButton("📣 إرسال إعلان", callback_data="admin_broadcast"),
+            InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
+        ],
+        [InlineKeyboardButton("🛡 إدارة المشرفين", callback_data="admin_admins")],
+        [InlineKeyboardButton("🔄 تحديث اللوحة", callback_data="admin_home")],
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -880,23 +892,29 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     record_user(update.effective_user)
     context.user_data.pop("admin_action", None)
-    await update.effective_message.reply_text(
-        "👑 لوحة إدارة QUREO META\n\nاختر القسم المطلوب:",
-        reply_markup=admin_keyboard()
+    await send_brand_photo(
+        update.effective_message,
+        "brand_sheet.jpg",
+        "👑 *مركز تحكم QUREO META*\n\n"
+        "⚡️ إدارة سريعة ومتابعة مباشرة\n"
+        "اختر القسم الذي تريد إدارته من الأزرار بالأسفل.",
+        reply_markup=admin_keyboard(),
+        parse_mode="Markdown",
     )
 
 
 async def safe_edit(query, text: str, reply_markup=None, **kwargs):
+    """Edit text messages or photo captions without removing the banner."""
     try:
+        if getattr(query.message, "photo", None):
+            return await query.edit_message_caption(
+                caption=text, reply_markup=reply_markup, **kwargs
+            )
         return await query.edit_message_text(text, reply_markup=reply_markup, **kwargs)
     except BadRequest as exc:
         error_text = str(exc).lower()
         if "message is not modified" in error_text:
             return None
-
-        # Telegram photo messages have captions, not editable text. When a
-        # button opens a text-only admin/menu screen, send the replacement
-        # message and remove the old photo message instead of crashing.
         if "there is no text in the message to edit" in error_text:
             sent = await query.message.reply_text(
                 text, reply_markup=reply_markup, **kwargs
@@ -1024,6 +1042,33 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         except Exception:
             logger.exception("Admin ban action failed")
             await safe_edit(query, "تعذر تنفيذ العملية.")
+
+    elif data == "admin_system":
+        try:
+            with db_connect() as connection:
+                db_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                db_size = os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0
+            uptime = datetime.now(timezone.utc) - BOT_STARTED_AT
+            hours, remainder = divmod(int(uptime.total_seconds()), 3600)
+            minutes, seconds = divmod(remainder, 60)
+            assets_dir = os.path.join(os.path.dirname(__file__), "assets")
+            expected = ("welcome.jpg", "grade.jpg", "courses.jpg", "username.jpg",
+                        "password.jpg", "completion.jpg", "brand_sheet.jpg")
+            available = [name for name in expected if os.path.isfile(os.path.join(assets_dir, name))]
+            text = (
+                "🖥 *حالة النظام والتشغيل*\n\n"
+                f"🟢 حالة البوت: يعمل\n"
+                f"⏱ مدة التشغيل: {hours}س {minutes}د {seconds}ث\n"
+                f"👥 المستخدمون المسجلون: {db_users}\n"
+                f"🧭 جلسات المتصفح: {len(SESSIONS)}\n"
+                f"🖼 الصور الجاهزة: {len(available)}/{len(expected)}\n"
+                f"💾 حجم قاعدة البيانات: {db_size / 1024:.1f} KB\n"
+                f"🛠 الصيانة: {'مفعلة' if get_setting('maintenance', '0') == '1' else 'متوقفة'}"
+            )
+        except Exception as exc:
+            logger.exception("Admin system status failed")
+            text = f"تعذر قراءة حالة النظام: {type(exc).__name__}"
+        await safe_edit(query, text, reply_markup=admin_keyboard(), parse_mode="Markdown")
 
     elif data == "admin_sessions":
         lines = [f"• المستخدم {uid} — {s.get('browser_name', 'غير معروف')}"
@@ -1193,31 +1238,51 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def send_brand_photo(message, image_name: str, caption: str, reply_markup=None, parse_mode=None):
-    """Send a local Qureo Meta banner; fall back to text if the asset is not installed."""
-    image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
-    if os.path.isfile(image_path):
-        try:
+    """Send a branded image with its caption; reuse Telegram file_id after first upload."""
+    file_id = BRAND_PHOTO_FILE_IDS.get(image_name)
+    try:
+        if file_id:
+            sent = await message.reply_photo(
+                photo=file_id, caption=caption,
+                reply_markup=reply_markup, parse_mode=parse_mode,
+            )
+        else:
+            image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
+            if not os.path.isfile(image_path):
+                return await message.reply_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
             with open(image_path, "rb") as image_file:
-                return await message.reply_photo(
+                sent = await message.reply_photo(
                     photo=image_file, caption=caption,
                     reply_markup=reply_markup, parse_mode=parse_mode,
                 )
-        except Exception as exc:
-            logger.warning("Could not send brand image %s: %s", image_name, type(exc).__name__)
-    return await message.reply_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
+        if sent.photo:
+            BRAND_PHOTO_FILE_IDS[image_name] = sent.photo[-1].file_id
+        return sent
+    except Exception as exc:
+        logger.warning("Could not send brand image %s: %s", image_name, type(exc).__name__)
+        return await message.reply_text(caption, reply_markup=reply_markup, parse_mode=parse_mode)
 
 
 async def replace_query_with_photo(query, image_name: str, caption: str, reply_markup=None, parse_mode=None):
-    """Replace a menu message with a photo banner without changing its buttons."""
-    image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
-    if not os.path.isfile(image_path):
-        return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
+    """Replace the current menu with a branded image and caption."""
+    file_id = BRAND_PHOTO_FILE_IDS.get(image_name)
     try:
-        with open(image_path, "rb") as image_file:
+        if file_id:
             sent = await query.message.reply_photo(
-                photo=image_file, caption=caption,
+                photo=file_id, caption=caption,
                 reply_markup=reply_markup, parse_mode=parse_mode,
             )
+        else:
+            image_path = os.path.join(os.path.dirname(__file__), "assets", image_name)
+            if not os.path.isfile(image_path):
+                return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
+            with open(image_path, "rb") as image_file:
+                sent = await query.message.reply_photo(
+                    photo=image_file, caption=caption,
+                    reply_markup=reply_markup, parse_mode=parse_mode,
+                )
+        if sent.photo:
+            BRAND_PHOTO_FILE_IDS[image_name] = sent.photo[-1].file_id
         try:
             await query.message.delete()
         except Exception:
@@ -1261,8 +1326,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def show_grade(query):
     keyboard = [
         [
-            InlineKeyboardButton("📘 أولى ثانوي", callback_data="grade_1"),
-            InlineKeyboardButton("📗 تانية ثانوي", callback_data="grade_2"),
+            InlineKeyboardButton("🎓 الصف الأول الثانوي", callback_data="grade_1"),
+            InlineKeyboardButton("🎓 الصف الثاني الثانوي", callback_data="grade_2"),
         ],
         [InlineKeyboardButton("↩️ رجوع", callback_data="back_school")],
     ]
@@ -1278,14 +1343,14 @@ async def show_courses(query, grade):
     if grade == "grade_1":
         rows = [[
             InlineKeyboardButton(
-                "💻 JavaScript · أولى ثانوي",
+                "⚡ JavaScript · الصف الأول",
                 callback_data="course_js1",
             )
         ]]
     else:
         rows = [
-            [InlineKeyboardButton("💻 JavaScript · تانية ثانوي", callback_data="course_js2")],
-            [InlineKeyboardButton("🐍 Python · تانية ثانوي", callback_data="course_py")],
+            [InlineKeyboardButton("⚡ JavaScript · الصف الثاني", callback_data="course_js2")],
+            [InlineKeyboardButton("🐍 Python · الصف الثاني", callback_data="course_py")],
             [InlineKeyboardButton("💰 الثقافة المالية · SPX", callback_data="course_finance")],
         ]
 
@@ -1305,7 +1370,7 @@ async def ask_username(message, context):
         "🔐 *تسجيل الدخول إلى QUREO*\n\nاكتب اسم المستخدم الخاص بحسابك الآن.\n📌 أرسل البيانات في هذه المحادثة الخاصة فقط.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("❌ إلغاء", callback_data="cancel_login")]
+            [InlineKeyboardButton("✖️ إلغاء تسجيل الدخول", callback_data="cancel_login")]
         ]),
     )
 
