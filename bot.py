@@ -519,6 +519,83 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
 
 
 
+async def diagnose_origin_from_python():
+    """Compare origin/CDN asset delivery using Python's standard-library HTTP client."""
+    import socket
+    import urllib.request
+    import urllib.error
+
+    host = "me-portal.qureo.education"
+    paths = (
+        "/assets/manifest-0a4c9b4f.js",
+        "/assets/entry.client-DGTQHa9d.js",
+        "/assets/root-BaihgTLR.js",
+    )
+    lines = ["فحص اتصال Python المباشر من بيئة الاستضافة:"]
+    try:
+        addresses = sorted({
+            item[4][0] for item in socket.getaddrinfo(
+                host, 443, type=socket.SOCK_STREAM
+            )
+        })
+        lines.append("DNS: " + (", ".join(addresses[:8]) if addresses else "لم يرجع عناوين"))
+    except Exception as exc:
+        lines.append(f"DNS ERROR: {type(exc).__name__}: {str(exc)[:160]}")
+
+    lines.append(
+        "إعداد Proxy في البيئة: "
+        + ("موجود (تم إخفاء القيمة)" if any(
+            os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
+        ) else "غير مضبوط")
+    )
+
+    def fetch_one(path):
+        url = "https://" + host + path
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": ANDROID_USER_AGENT,
+                "Accept": "*/*",
+                "Cache-Control": "no-cache",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=18) as response:
+                body = response.read(1024 * 1024)
+                headers = response.headers
+                content_type = headers.get("Content-Type", "غير معروف")
+                sample = " ".join(body[:180].decode("utf-8", errors="replace").split())[:115]
+                is_html = (
+                    "text/html" in content_type.lower()
+                    or sample.lower().startswith(("<!doctype html", "<html"))
+                )
+                return (
+                    f"{path}: HTTP {response.status} | MIME={content_type[:75]} | "
+                    f"bytes<={len(body)} | sha256={hashlib.sha256(body).hexdigest()[:20]} | "
+                    f"body={'HTML' if is_html else 'ليس HTML ظاهرًا'} | "
+                    f"server={headers.get('Server', 'غير معروف')[:55]} | "
+                    f"x-cache={headers.get('X-Cache', 'غير موجود')[:55]} | "
+                    f"final={response.geturl()[:180]} | بداية={sample}"
+                )
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read(500)
+                sample = " ".join(body.decode("utf-8", errors="replace").split())[:100]
+            except Exception:
+                sample = "تعذر قراءة الجسم"
+            return f"{path}: HTTP ERROR {exc.code} | {type(exc).__name__} | {sample}"
+        except Exception as exc:
+            return f"{path}: NETWORK ERROR {type(exc).__name__}: {str(exc)[:180]}"
+
+    results = await asyncio.gather(
+        *(asyncio.to_thread(fetch_one, path) for path in paths),
+        return_exceptions=True,
+    )
+    lines.extend(str(item) for item in results)
+    return "\\n".join(lines)[:2400]
+
+
 async def probe_javascript_assets(page, browser_context=None, diagnostics=None, limit=8):
     """Return checks captured from the browser's own script responses.
 
@@ -1545,6 +1622,10 @@ async def login_to_qureo(
                 direct_navigation_checks = await compare_assets_as_direct_navigation(
                     context, diagnostics, limit=3
                 )
+                # Compare Chrome's failed asset loads with an independent
+                # Python stdlib HTTP request from this exact hosting container.
+                # This is diagnostic only: no proxy, header spoofing, or bypass.
+                python_origin_diagnostic = await diagnose_origin_from_python()
                 await context.close()
                 await browser.close()
                 await playwright.stop()
@@ -1568,6 +1649,8 @@ async def login_to_qureo(
                         + " | ".join(direct_asset_checks[:3])[:400]
                         + " | مقارنة فتح الملفات مباشرة في Chrome: "
                         + " | ".join(direct_navigation_checks[:3])[:700]
+                        + " | "
+                        + python_origin_diagnostic[:2200]
                     ),
                 }
 
