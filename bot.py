@@ -1907,12 +1907,31 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["research_subject"] = subject
         context.user_data["research_step"] = "question"
         await safe_edit(query, "🔎 اكتب السؤال البحثي أو عنوان البحث الذي اختاره فريقك:",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 تغيير المادة", callback_data="research_back_subject")],
+                [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
         return
 
     if data == "research_back_question":
         context.user_data["research_step"] = "question"
-        await safe_edit(query, "🔎 أرسل السؤال البحثي من جديد:")
+        await safe_edit(query, "🔎 أرسل السؤال البحثي من جديد:",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 تغيير المادة", callback_data="research_back_subject")],
+                [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
+        return
+
+    if data == "research_back_subject":
+        path = context.user_data.get("research_path")
+        if path not in RESEARCH_PATHS:
+            await safe_edit(query, "اختر المسار الدراسي:", reply_markup=research_path_keyboard())
+        else:
+            await safe_edit(query, "📚 اختر المادة الدراسية:", reply_markup=research_subject_keyboard(path))
+        return
+
+    if data == "research_back_team_size":
+        context.user_data["research_step"] = "team_size"
+        context.user_data["team_names"] = []
+        await safe_edit(query, "👥 اختر عدد أفراد الفريق:", reply_markup=research_team_keyboard())
         return
 
     if data.startswith("research_team:"):
@@ -1926,7 +1945,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["team_size"] = size
         context.user_data["team_names"] = []
         context.user_data["research_step"] = "team_names"
-        await safe_edit(query, f"👤 أدخل اسم الطالب الأول من أصل {size}:")
+        await safe_edit(query, f"👤 أدخل اسم الطالب الأول من أصل {size}:",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 تعديل العدد", callback_data="research_back_team_size")],
+                [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
         return
 
     if data == "research_restart":
@@ -2145,8 +2167,8 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     research_step = context.user_data.get("research_step")
     value = (message.text or "").strip()
     if research_step == "phone":
-        cleaned = re.sub(r"[\\s()\\-]", "", value)
-        if not re.fullmatch(r"\\+?[0-9]{8,15}", cleaned):
+        cleaned = re.sub(r"[\s()-]", "", value)
+        if not re.fullmatch(r"\+?[0-9]{8,15}", cleaned):
             await message.reply_text("⚠️ رقم غير صالح. أرسل رقم واتساب من 8 إلى 15 رقمًا.")
             return
         with db_connect() as connection:
@@ -2181,7 +2203,10 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         names.append(value)
         needed = context.user_data.get("team_size", 0)
         if len(names) < needed:
-            await message.reply_text(f"👤 أدخل اسم الطالب رقم {len(names)+1} من أصل {needed}:")
+            await message.reply_text(f"👤 أدخل اسم الطالب رقم {len(names)+1} من أصل {needed}:",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 تعديل العدد", callback_data="research_back_team_size")],
+                    [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
         else:
             context.user_data.pop("research_step", None)
             await show_research_review(message, context.user_data)
