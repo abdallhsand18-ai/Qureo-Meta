@@ -1399,18 +1399,40 @@ Writing and evidence requirements:
 
 
 def register_latin_pdf_font():
+    """Register a dependable Latin font, trying common Debian/Noto locations."""
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansDisplay-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
     ]
+    # Package layouts vary slightly between Debian releases.
+    for pattern in (
+        "/usr/share/fonts/**/*DejaVuSans.ttf",
+        "/usr/share/fonts/**/*LiberationSans-Regular.ttf",
+        "/usr/share/fonts/**/*NotoSans-Regular.ttf",
+        "/usr/share/fonts/**/*NotoSansDisplay-Regular.ttf",
+    ):
+        candidates.extend(glob.glob(pattern, recursive=True))
+
+    checked = set()
     for font_path in candidates:
-        if os.path.isfile(font_path):
-            try:
-                pdfmetrics.registerFont(TTFont("QureoLatin", font_path))
-                return "QureoLatin"
-            except Exception:
-                continue
-    raise RuntimeError("لم يتم العثور على خط لاتيني صالح لإنشاء PDF.")
+        if font_path in checked or not os.path.isfile(font_path):
+            continue
+        checked.add(font_path)
+        try:
+            pdfmetrics.registerFont(TTFont("QureoLatin", font_path))
+            logger.info("Registered Latin PDF font: %s", font_path)
+            return "QureoLatin"
+        except Exception as exc:
+            logger.warning("Could not load Latin PDF font %s: %s", font_path, exc)
+
+    # ReportLab's built-in Helvetica is always available and is sufficient
+    # for ordinary English text if no system TrueType font can be loaded.
+    logger.warning("No system Latin TTF found; falling back to ReportLab Helvetica.")
+    return "Helvetica"
 
 
 def create_research_pdf(data, research_text):
