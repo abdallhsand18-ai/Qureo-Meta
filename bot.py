@@ -1119,27 +1119,30 @@ def feature_enabled(feature):
 
 
 def feature_for_callback(data):
-    """Resolve every service-related inline button to its maintenance switch.
-
-    Navigation buttons that leave a service running are included too, so an
-    old keyboard cannot bypass maintenance by using a back button.
-    """
+    """Return every maintenance switch required by a callback."""
+    if data == "research_cancel":
+        return ()
     if data.startswith("research_"):
-        return "research"
+        return ("research",)
     if data == "school_ar":
-        return "school_ar"
+        return ("qureo", "school_ar")
     if data == "school_en":
-        return "school_en"
-    if data.startswith((
+        return ("qureo", "school_en")
+    if data == "restart" or data.startswith((
         "grade_", "course_", "begin_login", "scan_files",
         "download_file:", "session_", "back_grade", "back_school",
     )):
-        return "qureo"
-    return None
+        return ("qureo",)
+    return ()
 
 
-def feature_maintenance_text(feature):
-    return f"🛠️ {FEATURE_LABELS.get(feature, 'الخدمة')} متوقفة مؤقتًا للصيانة.\nنعتذر عن الإزعاج، حاول مرة أخرى لاحقًا."
+def feature_maintenance_text(features):
+    labels = [FEATURE_LABELS.get(feature, "الخدمة") for feature in features]
+    names = " و".join(labels)
+    return (
+        f"🛠️ خدمة {names} متوقفة مؤقتًا من لوحة الإدارة.\n"
+        "لن تعمل أزرارها حتى تعيد الإدارة تفعيل الخدمة."
+    )
 
 
 def research_path_keyboard():
@@ -1585,19 +1588,60 @@ def create_research_pdf(data, research_text):
     doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
     return output_path
 
+def research_progress_text(percent, stage):
+    filled = max(0, min(10, int(percent // 10)))
+    bar = "🟩" * filled + "⬜" * (10 - filled)
+    return (
+        "📄 *جاري إنشاء ملف البحث*\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"{bar}\n"
+        f"*تقدم مراحل التنفيذ: {percent}%*\n"
+        f"🔄 المرحلة الحالية: {stage}\n\n"
+        "قد تستغرق كتابة المحتوى بعض الوقت؛ اترك المحادثة مفتوحة."
+    )
+
+
+async def update_research_progress(status, percent, stage):
+    try:
+        await status.edit_text(
+            research_progress_text(percent, stage),
+            parse_mode="Markdown",
+        )
+    except Exception:
+        logger.warning("Could not update research progress message", exc_info=True)
+
+
 async def generate_and_send_research(query, update, context):
     user_id = update.effective_user.id
     data = dict(context.user_data)
     status = await context.bot.send_message(
         chat_id=user_id,
-        text="⏳ بدأ إعداد مشروعك البحثي. سنرسل ملف PDF فور اكتماله، وقد يستغرق ذلك بضع دقائق.",
+        text=research_progress_text(5, "تم استلام البيانات وتجهيز طلب الإنشاء."),
+        parse_mode="Markdown",
     )
     pdf_path = None
+    context.user_data["research_generating"] = True
     try:
-        await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
+        await update_research_progress(
+            status, 20, "كتابة محتوى البحث والتحقق من بنية الأقسام."
+        )
+        await context.bot.send_chat_action(chat_id=user_id, action="typing")
         research_text = await asyncio.to_thread(call_gemini_research, data)
+
+        await update_research_progress(
+            status, 65, "اكتمل المحتوى؛ جاري تنسيق الصفحات والغلاف وإنتاج PDF."
+        )
         pdf_path = await asyncio.to_thread(create_research_pdf, data, research_text)
-        filename = (f"Research_{data.get('research_subject', 'Project')}.pdf" if is_english_research(data) else f"بحث_{data.get('research_subject', 'مشروع')}.pdf")
+
+        await update_research_progress(
+            status, 85, "اكتمل ملف PDF؛ جاري إرساله إلى محادثتك."
+        )
+        await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
+        filename = (
+            f"Research_{data.get('research_subject', 'Project')}.pdf"
+            if is_english_research(data)
+            else f"بحث_{data.get('research_subject', 'مشروع')}.pdf"
+        )
         with open(pdf_path, "rb") as document:
             await context.bot.send_document(
                 chat_id=user_id,
@@ -1605,7 +1649,7 @@ async def generate_and_send_research(query, update, context):
                 filename=filename[:80],
                 caption="📄 تم إنشاء مسودة المشروع البحثي بصيغة PDF. راجع المعلومات والمراجع مع المعلم قبل التسليم.",
             )
-        await status.edit_text("✅ تم إنشاء ملف PDF وإرساله بنجاح.")
+        await update_research_progress(status, 100, "اكتمل الإنشاء وتم إرسال الملف بنجاح.")
         audit("research_pdf_generated", f"user_id={user_id}; subject={data.get('research_subject','')}", user_id)
         for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
             context.user_data.pop(key, None)
@@ -1613,9 +1657,13 @@ async def generate_and_send_research(query, update, context):
         logger.exception("Research PDF generation failed")
         await notify_admin_diagnostic(context.bot, "إنشاء ملف البحث PDF", exc,
             state="فشل إنشاء الملف؛ تم حفظ الخطأ وإبلاغ الإدارة")
-        await status.edit_text("⚠️ تعذر إكمال الملف حاليًا. تم إرسال تقرير تلقائي للإدارة. بياناتك محفوظة؛ حاول لاحقًا.")
+        await status.edit_text(
+            "⚠️ تعذر إكمال إنشاء الملف. تم إرسال تقرير تلقائي للإدارة. "
+            "بياناتك محفوظة؛ حاول مرة أخرى لاحقًا."
+        )
         audit("research_pdf_failed", f"user_id={user_id}; error={type(exc).__name__}", user_id)
     finally:
+        context.user_data.pop("research_generating", None)
         if pdf_path and os.path.exists(pdf_path):
             try:
                 os.remove(pdf_path)
@@ -1624,22 +1672,30 @@ async def generate_and_send_research(query, update, context):
 
 
 def main_menu_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🎓  دخول المسار التعليمي QUREO", callback_data="restart")],
-        [InlineKeyboardButton("📄  مشروع بحث تانية بكالوريا", callback_data="research_start")],
+    rows = []
+    if feature_enabled("qureo"):
+        rows.append([InlineKeyboardButton("🎓  دخول المسار التعليمي QUREO", callback_data="restart")])
+    if feature_enabled("research"):
+        rows.append([InlineKeyboardButton("📄  مشروع بحث تانية بكالوريا", callback_data="research_start")])
+    rows.extend([
         [
             InlineKeyboardButton("ℹ️ دليل الاستخدام", callback_data="help_info"),
             InlineKeyboardButton("🔐 حالة الاشتراك", callback_data="subscription_status"),
         ],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
+    return InlineKeyboardMarkup(rows)
 
 
 def home_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🇪🇬  حكومي عربي", callback_data="school_ar")],
-        [InlineKeyboardButton("🌍  مدارس لغات", callback_data="school_en")],
-    ])
+    rows = []
+    if feature_enabled("school_ar") and feature_enabled("qureo"):
+        rows.append([InlineKeyboardButton("🇪🇬  حكومي عربي", callback_data="school_ar")])
+    if feature_enabled("school_en") and feature_enabled("qureo"):
+        rows.append([InlineKeyboardButton("🌍  مدارس لغات", callback_data="school_en")])
+    if not rows:
+        rows.append([InlineKeyboardButton("🛠️ مسار QUREO متوقف للصيانة", callback_data="feature_unavailable")])
+    return InlineKeyboardMarkup(rows)
 
 
 @contextmanager
@@ -2505,6 +2561,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if data == "feature_unavailable":
+        await safe_edit(
+            query,
+            "🛠️ مسار QUREO متوقف حاليًا للصيانة. تابع قناة Qureo4 لمعرفة موعد عودته.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
     if data == "help_info":
         await safe_edit(
             query,
@@ -2542,9 +2606,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_private(update):
         await safe_edit(query, "🔒 استخدم البوت في محادثة خاصة.")
         return
-    feature = feature_for_callback(data)
-    if feature and not feature_enabled(feature) and not is_admin(update):
-        await safe_edit(query, feature_maintenance_text(feature))
+    required_features = feature_for_callback(data)
+    disabled_features = [feature for feature in required_features if not feature_enabled(feature)]
+    if disabled_features:
+        await safe_edit(
+            query,
+            feature_maintenance_text(disabled_features),
+            reply_markup=main_menu_keyboard(),
+        )
         return
 
     if data == "research_start":
@@ -2642,6 +2711,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "research_confirm":
+        if context.user_data.get("research_generating"):
+            await safe_edit(query, "⏳ إنشاء البحث جارٍ بالفعل. تابع نسبة التقدم في رسالة الحالة.")
+            return
         required = ("research_path", "research_subject", "research_question", "team_size", "team_names")
         if any(not context.user_data.get(key) for key in required) or len(context.user_data.get("team_names", [])) != context.user_data.get("team_size"):
             await safe_edit(query, "بعض البيانات ناقصة. راجع بيانات المشروع من البداية.", reply_markup=research_path_keyboard())
