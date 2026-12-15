@@ -25,7 +25,6 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
-from hyperbrowser import Hyperbrowser
 
 
 # =========================================================
@@ -34,7 +33,6 @@ from hyperbrowser import Hyperbrowser
 # =========================================================
 
 TOKEN = os.getenv("BOT_TOKEN")
-HYPERBROWSER_API_KEY = os.getenv("HYPERBROWSER_API_KEY")
 ADMIN_ID = 8010070815
 DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
 ADMIN_LOGS = []
@@ -138,35 +136,30 @@ def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
 async def start_managed_browser(playwright, viewport, mobile=False):
-    """Create a Hyperbrowser cloud Chrome session and attach Playwright over CDP."""
-    if not HYPERBROWSER_API_KEY:
-        raise RuntimeError("HYPERBROWSER_API_KEY غير موجود في Secrets على EthioDeploy.")
-    client = Hyperbrowser(api_key=HYPERBROWSER_API_KEY)
-    remote_session = None
-    browser = None
+    """Launch a local headless Chromium browser on the hosting server."""
+    browser = await playwright.chromium.launch(
+        headless=True,
+        args=[
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+        ],
+    )
     try:
-        remote_session = await asyncio.to_thread(client.sessions.create)
-        browser = await playwright.chromium.connect_over_cdp(remote_session.ws_endpoint)
-        if not browser.contexts:
-            raise RuntimeError("اتصلنا بـ Hyperbrowser لكن لم يرجع Chrome أي Browser Context.")
-        context = browser.contexts[0]
-        try:
-            context.set_default_timeout(20000)
-        except Exception:
-            pass
-        logger.info("Hyperbrowser cloud Chrome connected")
-        return browser, context, "Hyperbrowser Cloud Chrome", remote_session.id, client
+        context_options = {
+            "viewport": viewport,
+            "is_mobile": mobile,
+            "device_scale_factor": 1,
+        }
+        if mobile:
+            context_options["user_agent"] = ANDROID_USER_AGENT
+            context_options["has_touch"] = True
+        context = await browser.new_context(**context_options)
+        context.set_default_timeout(20000)
+        logger.info("Local Chromium browser started")
+        return browser, context, "Google Chrome (Chromium محلي)"
     except Exception:
-        if browser:
-            try:
-                await browser.close()
-            except Exception:
-                pass
-        if remote_session:
-            try:
-                await asyncio.to_thread(client.sessions.stop, remote_session.id)
-            except Exception as stop_error:
-                logger.warning("Could not stop failed Hyperbrowser session: %s", type(stop_error).__name__)
+        await browser.close()
         raise
 
 
@@ -1296,11 +1289,9 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         browser_name = "غير معروف"
         playwright = None
         probe_context = None
-        hyperbrowser_client = None
-        hyperbrowser_session_id = None
         try:
             playwright = await async_playwright().start()
-            browser, probe_context, browser_name, hyperbrowser_session_id, hyperbrowser_client = await start_managed_browser(
+            browser, probe_context, browser_name = await start_managed_browser(
                 playwright,
                 viewport={"width": 1365, "height": 900},
                 mobile=False,
@@ -1361,11 +1352,6 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                     await browser.close()
                 except Exception:
                     pass
-            if hyperbrowser_client and hyperbrowser_session_id:
-                try:
-                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
-                except Exception as stop_error:
-                    logger.warning("Could not stop Hyperbrowser diagnostic session: %s", type(stop_error).__name__)
             if playwright:
                 try:
                     await playwright.stop()
@@ -1803,13 +1789,10 @@ async def login_to_qureo(
     browser = None
     context = None
     page = None
-    hyperbrowser_client = None
-    hyperbrowser_session_id = None
-
     browser_errors = []
 
     try:
-        browser, context, browser_name, hyperbrowser_session_id, hyperbrowser_client = await start_managed_browser(
+        browser, context, browser_name = await start_managed_browser(
             playwright,
             viewport={"width": 412, "height": 915},
             mobile=True,
@@ -2140,8 +2123,6 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
-            "hyperbrowser_client": hyperbrowser_client,
-            "hyperbrowser_session_id": hyperbrowser_session_id,
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
@@ -2188,13 +2169,6 @@ async def close_user_session(user_id: int):
             except Exception:
                 pass
 
-    hb_client = session.get("hyperbrowser_client")
-    hb_session_id = session.get("hyperbrowser_session_id")
-    if hb_client and hb_session_id:
-        try:
-            await asyncio.to_thread(hb_client.sessions.stop, hb_session_id)
-        except Exception as exc:
-            logger.warning("Could not stop Hyperbrowser user session: %s", type(exc).__name__)
 
     playwright = session.get("playwright")
     if playwright:
