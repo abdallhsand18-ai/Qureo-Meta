@@ -1960,14 +1960,10 @@ async def login_to_qureo(
     try:
         browser, context, browser_name = await start_managed_browser(
             playwright,
-            viewport={"width": 412, "height": 915},
+            viewport={"width": 1365, "height": 900},
             mobile=False,
         )
         page = await context.new_page()
-        try:
-            await page.set_viewport_size({"width": 412, "height": 915})
-        except Exception:
-            pass
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
 
