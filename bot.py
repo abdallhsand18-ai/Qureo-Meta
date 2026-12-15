@@ -623,10 +623,10 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
 
 
 async def diagnose_origin_from_python(asset_urls=None):
-    """Compare the exact JS URLs seen by Chrome with direct HTTP from this host.
+    """Compare desktop and Android Chrome request profiles against the same QUREO JS URLs.
 
-    Only public static asset URLs on the official QUREO host are tested.
-    Responses are inspected in memory; no HTML fallback is cached or executed.
+    This is a read-only diagnostic from the hosting container. It does not
+    impersonate a device network, bypass access controls, or execute responses.
     """
     import socket
     import urllib.request
@@ -635,10 +635,8 @@ async def diagnose_origin_from_python(asset_urls=None):
 
     host = "me-portal.qureo.education"
     default_paths = (
+        "/assets/manifest-0a4c9b4f.js",
         "/assets/entry.client-DGTQHa9d.js",
-        "/assets/root-BaihgTLR.js",
-        "/assets/components-RHNDe0V3.js",
-        "/assets/sentry.client-DnTPmXJy.js",
     )
     targets = []
     for raw_url in (asset_urls or []):
@@ -652,26 +650,27 @@ async def diagnose_origin_from_python(asset_urls=None):
             continue
     if not targets:
         targets = [f"https://{host}{path}" for path in default_paths]
-    targets = targets[:6]
+    targets = targets[:2]
 
-    lines = ["مقارنة ملفات JavaScript الفعلية التي طلبها Chrome مع Python من نفس الاستضافة:"]
+    lines = [
+        "مقارنة مستقلة من نفس الاستضافة — نفس رابط JS بطلبين منفصلين:",
+        "تنبيه: تغيير User-Agent لا يحاكي شبكة الهاتف أو عنوان IP الخاص به.",
+    ]
     try:
         addresses = sorted({
             item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         })
-        lines.append("DNS: " + (", ".join(addresses[:8]) if addresses else "لم يرجع عناوين"))
+        lines.append("DNS: " + (", ".join(addresses[:4]) if addresses else "لم يرجع عناوين"))
     except Exception as exc:
-        lines.append(f"DNS ERROR: {type(exc).__name__}: {str(exc)[:140]}")
+        lines.append(f"DNS ERROR: {type(exc).__name__}")
 
-    lines.append("اتصال الشبكة: مباشر بدون Proxy (تم تجاهل متغيرات Proxy في بيئة التشغيل).")
-
-    user_agents = (
+    profiles = (
         ("Chrome desktop", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"),
-        ("Android Chrome comparison", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"),
+        ("Android Chrome", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"),
     )
 
     def fetch_one(url, profile, user_agent):
-        request_headers = {
+        headers = {
             "Accept": "*/*",
             "Accept-Language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7",
             "Cache-Control": "no-cache",
@@ -680,52 +679,54 @@ async def diagnose_origin_from_python(asset_urls=None):
             "Sec-Fetch-Dest": "script",
             "Sec-Fetch-Mode": "cors",
             "Sec-Fetch-Site": "same-origin",
+            "User-Agent": user_agent,
         }
-        if user_agent:
-            request_headers["User-Agent"] = user_agent
-        request = urllib.request.Request(url, headers=request_headers, method="GET")
+        request = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            # Explicit empty ProxyHandler guarantees this probe uses direct networking.
-            direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with direct_opener.open(request, timeout=15) as response:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=15) as response:
                 body = response.read(1024 * 1024)
-                headers = response.headers
-                content_type = headers.get("Content-Type", "غير معروف")
-                sample = " ".join(body[:180].decode("utf-8", errors="replace").split())[:105]
-                lowered = sample.lower()
-                is_html = (
-                    "text/html" in content_type.lower()
-                    or lowered.startswith(("<!doctype html", "<html", "<head", "<body"))
-                )
-                js_mime = any(token in content_type.lower() for token in ("javascript", "ecmascript"))
-                verdict = "HTML بدل JS" if is_html else (
-                    "JS MIME" if js_mime else "ليس HTML ظاهرًا؛ MIME يحتاج مراجعة"
-                )
-                return (
-                    f"{profile} | HTTP {response.status} | {verdict} | "
-                    f"MIME={content_type[:65]} | bytes={len(body)} | "
-                    f"sha256={hashlib.sha256(body).hexdigest()[:16]} | "
-                    f"server={headers.get('Server', '؟')[:40]} | "
-                    f"x-cache={headers.get('X-Cache', '؟')[:45]} | "
-                    f"URL={response.geturl()[:150]} | بداية={sample}"
-                )
+                content_type = response.headers.get("Content-Type", "unknown")
+                sample = body[:120].decode("utf-8", errors="replace").lstrip().lower()
+                is_html = ("text/html" in content_type.lower()
+                           or sample.startswith(("<!doctype html", "<html", "<head", "<body")))
+                is_js = any(x in content_type.lower() for x in ("javascript", "ecmascript"))
+                verdict = "HTML بدل JS" if is_html else ("JavaScript MIME" if is_js else "MIME غير محسوم")
+                return {
+                    "line": (
+                        f"{profile}: HTTP {response.status} | {verdict} | "
+                        f"MIME={content_type[:35]} | bytes={len(body)} | "
+                        f"SHA={hashlib.sha256(body).hexdigest()[:12]} | "
+                        f"X-Cache={response.headers.get('X-Cache', 'غير موجود')[:28]}"
+                    ),
+                    "status": response.status,
+                    "html": is_html,
+                    "js": is_js,
+                    "sha": hashlib.sha256(body).hexdigest()[:16],
+                }
         except urllib.error.HTTPError as exc:
-            return f"{profile} | HTTP {exc.code} | {url}"
+            return {"line": f"{profile}: HTTP {exc.code}", "status": exc.code, "html": False, "js": False, "sha": ""}
         except Exception as exc:
-            return f"{profile} | NETWORK ERROR {type(exc).__name__}: {str(exc)[:120]} | {url}"
+            return {"line": f"{profile}: NETWORK ERROR {type(exc).__name__}", "status": 0, "html": False, "js": False, "sha": ""}
 
-    jobs = [
-        asyncio.to_thread(fetch_one, url, profile, agent)
-        for url in targets
-        for profile, agent in user_agents
-    ]
-    results = await asyncio.gather(*jobs, return_exceptions=True)
-    lines.extend(str(item) for item in results)
-    lines.append(
-        "ملاحظة: المقارنة تحدد اختلاف الاستجابة بين ملفات Chrome الفعلية وطلب Python؛ "
-        "ولا تثبت وحدها حظر IP أو سببًا محددًا لدى CDN."
-    )
-    return "\n".join(lines)[:3000]
+    # Keep the two profiles adjacent for each exact same URL, so the
+    # comparison cannot be hidden behind a long list of unrelated assets.
+    for url in targets:
+        lines.append("الملف: " + urlsplit(url).path)
+        results = await asyncio.gather(*[
+            asyncio.to_thread(fetch_one, url, profile, agent)
+            for profile, agent in profiles
+        ])
+        lines.extend(item["line"] for item in results)
+        if all(item["html"] for item in results):
+            lines.append("الاستنتاج لهذا الملف: كلا الطلبين استلما HTML؛ تغيير User-Agent وحده لم يغيّر النتيجة.")
+        elif results[0]["sha"] != results[1]["sha"] or results[0]["js"] != results[1]["js"]:
+            lines.append("الاستنتاج لهذا الملف: توجد استجابة مختلفة بين الملفين؛ يلزم فحص الفرق قبل اختيار إعداد المتصفح.")
+        else:
+            lines.append("الاستنتاج لهذا الملف: النتيجتان متطابقتان؛ لا يوجد دليل أن User-Agent هو سبب المشكلة.")
+
+    return "\n".join(lines)[:1900]
+
 
 async def probe_javascript_assets(page, browser_context=None, diagnostics=None, limit=8):
     """Return checks captured from the browser's own script responses.
@@ -2133,22 +2134,17 @@ async def login_to_qureo(
                 return {
                     "ok": False,
                     "reason": (
-                        "وصل Chrome إلى صفحة QUREO، لكن خادم الملفات أعاد HTML "
-                        "بدل JavaScript حتى بعد إعادة المحاولة مع تعطيل الكاش. هذا يثبت أن فتح المستند وحده لا يعني "
-                        "أن تطبيق QUREO اكتمل تحميله. لا يمكن إصلاح جسم HTML بتغيير MIME. "
-                        "يلزم مراجعة مسار استجابة ملفات الأصول من جهة الموقع أو تجربة "
-                        "بيئة استضافة مختلفة مجانية إذا كان الرد مرتبطًا بعنوان IP الخاص بالاستضافة. "
+                        "تعذر تحميل تطبيق QUREO لأن ملفات JavaScript رجعت HTML، "
+                        "ولذلك لم يبدأ التطبيق ولم يتم تسجيل الدخول. "
                         + cache_retry_note
-                        + " تفاصيل آخر فحص: "
-                        + browser_diagnostic[:1250]
-                        + " | تفاصيل المحاولة الأولى: "
-                        + first_attempt_diagnostic[:400]
-                        + " | فحص استجابات المتصفح: "
-                        + " | ".join(direct_asset_checks[:3])[:400]
-                        + " | مقارنة فتح الملفات مباشرة في Chrome: "
-                        + " | ".join(direct_navigation_checks[:3])[:700]
-                        + " | "
-                        + python_origin_diagnostic[:2200]
+                        + "\n\n🧪 مقارنة User-Agent من نفس الاستضافة:\n"
+                        + python_origin_diagnostic[:1450]
+                        + "\n\nتفاصيل المتصفح:\n"
+                        + browser_diagnostic[:650]
+                        + "\nفحص استجابات Chrome: "
+                        + " | ".join(direct_asset_checks[:2])[:220]
+                        + "\nفتح الملف داخل Chrome: "
+                        + " | ".join(direct_navigation_checks[:1])[:180]
                     ),
                 }
 
