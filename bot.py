@@ -1118,10 +1118,22 @@ def feature_enabled(feature):
 
 
 def feature_for_callback(data):
-    if data.startswith("research_"): return "research"
-    if data == "school_ar": return "school_ar"
-    if data == "school_en": return "school_en"
-    if data.startswith(("grade_", "course_", "begin_login", "scan_files", "download_file:", "session_", "back_", "cancel_login", "close_session")): return "qureo"
+    """Resolve every service-related inline button to its maintenance switch.
+
+    Navigation buttons that leave a service running are included too, so an
+    old keyboard cannot bypass maintenance by using a back button.
+    """
+    if data.startswith("research_"):
+        return "research"
+    if data == "school_ar":
+        return "school_ar"
+    if data == "school_en":
+        return "school_en"
+    if data.startswith((
+        "grade_", "course_", "begin_login", "scan_files",
+        "download_file:", "session_", "back_grade", "back_school",
+    )):
+        return "qureo"
     return None
 
 
