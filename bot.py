@@ -822,7 +822,7 @@ async def discover_downloadable_files(page):
         if (url.protocol !== 'https:') continue;
         const label = (node.innerText || node.getAttribute('aria-label') ||
                        node.getAttribute('title') || node.getAttribute('download') || '')
-                       .trim().replace(/\s+/g, ' ').slice(0, 100);
+                       .trim().replace(/\\s+/g, ' ').slice(0, 100);
         const downloadName = node.getAttribute('download') || '';
         const path = url.pathname.toLowerCase();
         const isFile = /\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(path)
