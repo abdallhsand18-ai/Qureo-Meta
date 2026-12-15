@@ -38,6 +38,7 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    BotCommand,
 )
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -1562,16 +1563,23 @@ def create_research_pdf(data, research_text):
 
     def decorate(canvas, document):
         canvas.saveState()
+        # Consistent premium header, page frame, and footer on every page.
         canvas.setStrokeColor(colors.HexColor("#173B63"))
-        canvas.setLineWidth(1)
+        canvas.setLineWidth(1.2)
         canvas.rect(0.8*cm, 0.8*cm, page_w-1.6*cm, page_h-1.6*cm)
-        canvas.setFont(font_name, 9)
+        canvas.setFillColor(colors.HexColor("#173B63"))
+        canvas.rect(0.8*cm, page_h-1.05*cm, page_w-1.6*cm, 0.18*cm, fill=1, stroke=0)
+        canvas.setFont(font_name, 8)
         canvas.setFillColor(colors.HexColor("#53677D"))
         footer = f"{labels['footer']} {document.page}"
         if english:
             canvas.drawString(2*cm, 1.25*cm, footer)
+            canvas.drawRightString(page_w-2*cm, 1.25*cm, "SECONDARY RESEARCH PROJECT")
         else:
             canvas.drawRightString(page_w-2*cm, 1.25*cm, shape(footer))
+            canvas.drawString(2*cm, 1.25*cm, shape("مشروع بحثي تعليمي"))
+        canvas.setStrokeColor(colors.HexColor("#D5DFEA"))
+        canvas.line(2*cm, 1.65*cm, page_w-2*cm, 1.65*cm)
         canvas.restoreState()
 
     doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
@@ -1617,15 +1625,15 @@ async def generate_and_send_research(query, update, context):
 
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")],
-        [InlineKeyboardButton("↻ إعادة تشغيل القائمة", callback_data="restart")],
+        [InlineKeyboardButton("📚  مسار QUREO التعليمي", callback_data="restart")],
+        [InlineKeyboardButton("📄  إنشاء مشروع بحثي احترافي", callback_data="research_start")],
     ])
 
 
 def home_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🇪🇬  حكومي عربي  ·  EG", callback_data="school_ar")],
-        [InlineKeyboardButton("🌐  مدارس لغات  ·  INTL", callback_data="school_en")],
+        [InlineKeyboardButton("🇪🇬  حكومي عربي", callback_data="school_ar")],
+        [InlineKeyboardButton("🌍  مدارس لغات", callback_data="school_en")],
     ])
 
 
@@ -2311,14 +2319,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     await send_brand_photo(
         update.effective_message, "welcome.jpg",
-        "╔════════════════════════╗\n"
-        "   🕷️ *QUREO META*  ·  SYSTEM\n"
-        "╚════════════════════════╝\n\n"
-        "◈ بوابتك الذكية إلى عالم التعلّم\n"
-        "◈ اختر مسار المدرسة للمتابعة:",
+        "🕷️ *QUREO META*\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "مرحبًا بك في منصتك التعليمية الذكية.\n\n"
+        "اختر الخدمة التي تريد البدء بها:",
         reply_markup=InlineKeyboardMarkup(
-            [list(row) for row in home_keyboard().inline_keyboard]
-            + [[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+            [[InlineKeyboardButton("📚  مسار QUREO التعليمي", callback_data="restart")],
+             [InlineKeyboardButton("📄  إنشاء مشروع بحثي احترافي", callback_data="research_start")]]
             + ([[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]] if is_admin(update) else [])
         ),
         parse_mode="Markdown",
@@ -2333,7 +2340,7 @@ async def show_grade(query):
     ]
     await replace_query_with_photo(
         query, "grade.jpg",
-        "╔══ 🧬 تحديد المستوى الدراسي ══╗\n\nاختر المرحلة لفتح المواد المتاحة:",
+        "🎓 *اختيار الصف الدراسي*\n\nحدد الصف لعرض الكورسات المتاحة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode="Markdown",
     )
@@ -2357,7 +2364,7 @@ async def show_courses(query, grade):
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
     await replace_query_with_photo(
         query, "courses.jpg",
-        "╔══ ⚡ مكتبة المسارات التعليمية ══╗\n\nاختر المسار الذي تريد تشغيله:",
+        "📚 *الكورسات المتاحة*\n\nاختر المادة التي تريد فتحها:",
         reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown",
     )
@@ -2367,7 +2374,7 @@ async def ask_username(message, context):
     context.user_data["credential_step"] = "username"
     await send_brand_photo(
         message, "username.jpg",
-        "╔══ 🔐 بوابة التحقق ══╗\n\nأرسل اسم المستخدم الخاص بحساب QUREO.\n🛡️ استخدم المحادثة الخاصة فقط لحماية بياناتك.",
+        "🔐 *تسجيل الدخول إلى QUREO*\n\nأرسل اسم المستخدم الخاص بحسابك.\n🛡️ استخدم المحادثة الخاصة لحماية بياناتك.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("✖️ إلغاء تسجيل الدخول", callback_data="cancel_login")]
@@ -3304,6 +3311,16 @@ def main():
         MessageHandler(filters.TEXT & ~filters.COMMAND, credential_handler)
     )
     app.add_error_handler(error_handler)
+
+    async def configure_bot_commands(application):
+        # Shows /start in Telegram's command menu for users who have already
+        # opened the bot; Telegram itself displays the initial Start button.
+        await application.bot.set_my_commands([
+            BotCommand("start", "ابدأ استخدام Qureo Meta"),
+            BotCommand("cancel", "إلغاء العملية الحالية"),
+        ])
+
+    app.post_init = configure_bot_commands
 
     logger.info("Qureo Meta bot started")
     ADMIN_LOGS.append(f"{datetime.now(timezone.utc).isoformat()} — بدأ تشغيل البوت")
