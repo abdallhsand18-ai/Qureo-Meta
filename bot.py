@@ -665,11 +665,15 @@ async def diagnose_origin_from_python(asset_urls=None):
 
     lines.append("اتصال الشبكة: مباشر بدون Proxy (تم تجاهل متغيرات Proxy في بيئة التشغيل).")
 
-    user_agents = (("Chromium default", None),)
+    user_agents = (
+        ("Chrome desktop", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"),
+        ("Android Chrome comparison", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"),
+    )
 
     def fetch_one(url, profile, user_agent):
         request_headers = {
             "Accept": "*/*",
+            "Accept-Language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
             "Referer": "https://me-portal.qureo.education/login",
@@ -797,10 +801,10 @@ DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
 
 def session_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📂 استكشاف ملفات الدروس", callback_data="scan_files")],
+        [InlineKeyboardButton("🗂️ استكشاف ملفات الدروس", callback_data="scan_files")],
         [
-            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
-            InlineKeyboardButton("🏠 البداية", callback_data="restart"),
+            InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
+            InlineKeyboardButton("⌂ القائمة الرئيسية", callback_data="restart"),
         ],
     ])
 
@@ -1064,16 +1068,14 @@ async def send_session_file(query, user_id, file_index):
 
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 العودة للبداية", callback_data="restart")],
+        [InlineKeyboardButton("↻ إعادة تشغيل القائمة", callback_data="restart")],
     ])
 
 
 def home_keyboard():
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🇪🇬 حكومي عربي", callback_data="school_ar"),
-            InlineKeyboardButton("🌍 مدارس لغات", callback_data="school_en"),
-        ],
+        [InlineKeyboardButton("🇪🇬  حكومي عربي  ·  EG", callback_data="school_ar")],
+        [InlineKeyboardButton("🌐  مدارس لغات  ·  INTL", callback_data="school_en")],
     ])
 
 
@@ -1191,26 +1193,26 @@ def is_owner(update: Update) -> bool:
 
 def admin_keyboard():
     maintenance = get_setting("maintenance", "0") == "1"
-    maintenance_label = "🟢 إيقاف الصيانة" if maintenance else "🛠 تشغيل الصيانة"
+    maintenance_label = "🟢 تعطيل وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
     rows = [
         [
-            InlineKeyboardButton("📊 الإحصائيات", callback_data="admin_stats"),
-            InlineKeyboardButton("👥 إدارة المستخدمين", callback_data="admin_users:0"),
+            InlineKeyboardButton("⚡ الإحصائيات", callback_data="admin_stats"),
+            InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0"),
         ],
         [
-            InlineKeyboardButton("🖥 حالة النظام", callback_data="admin_system"),
-            InlineKeyboardButton("🧭 الجلسات", callback_data="admin_sessions"),
+            InlineKeyboardButton("🧠 النظام", callback_data="admin_system"),
+            InlineKeyboardButton("🛰 الجلسات الحية", callback_data="admin_sessions"),
         ],
         [
-            InlineKeyboardButton("📜 سجل النشاط", callback_data="admin_logs"),
-            InlineKeyboardButton("🌐 فحص QUREO", callback_data="admin_test"),
+            InlineKeyboardButton("📡 فحص QUREO", callback_data="admin_test"),
+            InlineKeyboardButton("🧾 سجل العمليات", callback_data="admin_logs"),
         ],
         [
-            InlineKeyboardButton("📣 إرسال إعلان", callback_data="admin_broadcast"),
+            InlineKeyboardButton("📣 بث رسالة", callback_data="admin_broadcast"),
             InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
         ],
-        [InlineKeyboardButton("🛡 إدارة المشرفين", callback_data="admin_admins")],
-        [InlineKeyboardButton("🔄 تحديث اللوحة", callback_data="admin_home")],
+        [InlineKeyboardButton("👑 صلاحيات المشرفين", callback_data="admin_admins")],
+        [InlineKeyboardButton("↻ تحديث مركز التحكم", callback_data="admin_home")],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -1224,9 +1226,11 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_brand_photo(
         update.effective_message,
         "brand_sheet.jpg",
-        "👑 *مركز تحكم QUREO META*\n\n"
-        "⚡️ إدارة سريعة ومتابعة مباشرة\n"
-        "اختر القسم الذي تريد إدارته من الأزرار بالأسفل.",
+        "╔══════════════════════╗\n"
+        "   🕷️ *QUREO META · CONTROL*\n"
+        "╚══════════════════════╝\n\n"
+        "◈ مركز القيادة والمراقبة\n"
+        "◈ اختر وحدة التحكم المطلوبة من الأسفل.",
         reply_markup=admin_keyboard(),
         parse_mode="Markdown",
     )
@@ -1273,7 +1277,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
     data = query.data or ""
 
     if data == "admin_home":
-        await safe_edit(query, "👑 لوحة إدارة QUREO META\n\nاختر القسم المطلوب:", reply_markup=admin_keyboard())
+        await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
 
     elif data == "admin_stats":
         try:
@@ -1649,11 +1653,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     await send_brand_photo(
         update.effective_message, "welcome.jpg",
-        "╔════════════════════╗\n"
-        "     ✨ *QUREO META* 🤖\n"
-        "╚════════════════════╝\n\n"
-        "🎓 مساعدك للوصول إلى منصات التعلم\n"
-        "📚 اختر نوع المدرسة للمتابعة:",
+        "╔════════════════════════╗\n"
+        "   🕷️ *QUREO META*  ·  SYSTEM\n"
+        "╚════════════════════════╝\n\n"
+        "◈ بوابتك الذكية إلى عالم التعلّم\n"
+        "◈ اختر مسار المدرسة للمتابعة:",
         reply_markup=(
             InlineKeyboardMarkup([list(row) for row in home_keyboard().inline_keyboard] + [[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]])
             if is_admin(update) else home_keyboard()
@@ -1664,15 +1668,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def show_grade(query):
     keyboard = [
-        [
-            InlineKeyboardButton("🎓 الصف الأول الثانوي", callback_data="grade_1"),
-            InlineKeyboardButton("🎓 الصف الثاني الثانوي", callback_data="grade_2"),
-        ],
-        [InlineKeyboardButton("↩️ رجوع", callback_data="back_school")],
+        [InlineKeyboardButton("Ⅰ  الصف الأول الثانوي", callback_data="grade_1")],
+        [InlineKeyboardButton("Ⅱ  الصف الثاني الثانوي", callback_data="grade_2")],
+        [InlineKeyboardButton("‹ رجوع إلى اختيار المدرسة", callback_data="back_school")],
     ]
     await replace_query_with_photo(
         query, "grade.jpg",
-        "🎓 *اختيار الصف الدراسي*\n\nحدد الصف الدراسي لعرض المواد المتاحة:",
+        "╔══ 🧬 تحديد المستوى الدراسي ══╗\n\nاختر المرحلة لفتح المواد المتاحة:",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode="Markdown",
     )
@@ -1696,7 +1698,7 @@ async def show_courses(query, grade):
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
     await replace_query_with_photo(
         query, "courses.jpg",
-        "📚 *المواد الدراسية*\n\nاختر المادة التي تريد فتحها:",
+        "╔══ ⚡ مكتبة المسارات التعليمية ══╗\n\nاختر المسار الذي تريد تشغيله:",
         reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown",
     )
@@ -1706,7 +1708,7 @@ async def ask_username(message, context):
     context.user_data["credential_step"] = "username"
     await send_brand_photo(
         message, "username.jpg",
-        "🔐 *تسجيل الدخول إلى QUREO*\n\nاكتب اسم المستخدم الخاص بحسابك الآن.\n📌 أرسل البيانات في هذه المحادثة الخاصة فقط.",
+        "╔══ 🔐 بوابة التحقق ══╗\n\nأرسل اسم المستخدم الخاص بحساب QUREO.\n🛡️ استخدم المحادثة الخاصة فقط لحماية بياناتك.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("✖️ إلغاء تسجيل الدخول", callback_data="cancel_login")]
@@ -1754,7 +1756,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await close_user_session(update.effective_user.id)
         context.user_data.clear()
         await safe_edit(query, 
-            "✨ *QUREO META* 🤖\n\n🏫 اختر نوع المدرسة:",
+            "🕷️ *QUREO META · SYSTEM ONLINE*\n\n◈ اختر مسار المدرسة:",
             reply_markup=home_keyboard(),
             parse_mode="Markdown",
         )
@@ -1864,7 +1866,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 buttons.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
             buttons.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="scan_files")])
             buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
-            await safe_edit(query, f"📂 الملفات المتاحة في الصفحة الحالية: {len(items)}\nاختر ملفًا لتنزيله وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
+            await safe_edit(query, f"╔══ 🗂️ مستودع ملفات الدرس ══╗\n\nالملفات المكتشفة: {len(items)}\nاختر ملفًا للتحقق منه وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
         except Exception as exc:
             logger.warning("Could not scan lesson links: %s", type(exc).__name__)
             await safe_edit(query, "تعذر فحص ملفات الصفحة الحالية. حاول مرة أخرى.", reply_markup=session_menu_keyboard())
