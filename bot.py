@@ -25,7 +25,6 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
-import httpx
 
 
 # =========================================================
@@ -59,7 +58,6 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("telegram").setLevel(logging.WARNING)
 logger = logging.getLogger("qureo_meta")
 
@@ -137,116 +135,16 @@ def is_private(update: Update) -> bool:
 def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
-async def get_or_create_browserbase_context(user_id: int):
-    """Return a persistent Browserbase profile dedicated to one Telegram user."""
-    api_key = os.getenv("BROWSERBASE_API_KEY", "").strip()
-    if not api_key:
-        return None
-
-    setting_key = f"browserbase_context_{int(user_id)}"
-    saved_context_id = get_setting(setting_key, "").strip()
-    if saved_context_id:
-        return saved_context_id
-
-    project_id = os.getenv(
-        "BROWSERBASE_PROJECT_ID",
-        "8adc023a-ea20-4137-a92c-3f3c7c129b8b",
-    ).strip()
-    payload = {"projectId": project_id} if project_id else {}
-
-    async with httpx.AsyncClient(timeout=35) as client:
-        response = await client.post(
-            "https://api.browserbase.com/v1/contexts",
-            headers={
-                "X-BB-API-Key": api_key,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        response.raise_for_status()
-        data = response.json()
-
-    context_id = data.get("id")
-    if not context_id:
-        raise RuntimeError("Browserbase لم يُرجع Context ID.")
-    set_setting(setting_key, context_id)
-    logger.info("Created persistent Browserbase context for Telegram user %s", user_id)
-    return context_id
-
-
-async def start_managed_browser(playwright, viewport, mobile=False, context_id=None):
-    """Start Browserbase cloud Chrome with an optional persistent user profile."""
-    api_key = os.getenv("BROWSERBASE_API_KEY", "").strip()
-    browser = None
-    context = None
-    session_id = None
+async def start_managed_browser(playwright, viewport, mobile=False):
+    """Start a local Chrome/Chromium browser using the host installation."""
     errors = []
-
-    if api_key:
-        try:
-            browser_settings = {
-                "viewport": viewport,
-                "os": "mobile" if mobile else "linux",
-            }
-            if context_id:
-                browser_settings["context"] = {
-                    "id": context_id,
-                    "persist": True,
-                }
-            payload = {"browserSettings": browser_settings}
-            project_id = os.getenv(
-                "BROWSERBASE_PROJECT_ID",
-                "8adc023a-ea20-4137-a92c-3f3c7c129b8b",
-            ).strip()
-            if project_id:
-                payload["projectId"] = project_id
-            async with httpx.AsyncClient(timeout=35) as client:
-                response = await client.post(
-                    "https://api.browserbase.com/v1/sessions",
-                    headers={
-                        "X-BB-API-Key": api_key,
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
-                response.raise_for_status()
-                session_data = response.json()
-
-            connect_url = session_data.get("connectUrl")
-            session_id = session_data.get("id")
-            if not connect_url or not session_id:
-                raise RuntimeError("Browserbase لم يُرجع connectUrl أو session id.")
-
-            browser = await playwright.chromium.connect_over_cdp(connect_url)
-            contexts = browser.contexts
-            context = contexts[0] if contexts else await browser.new_context()
-            try:
-                await context.set_extra_http_headers({
-                    "Accept-Language": "ar-EG,ar;q=0.9,en;q=0.8"
-                })
-            except Exception:
-                pass
-            logger.info("Browserbase cloud Chrome connected; session=%s", session_id)
-            return browser, context, "Browserbase Cloud Chrome", session_id
-        except Exception as exc:
-            errors.append(
-                f"Browserbase: {type(exc).__name__}: {str(exc)[:220]}"
-            )
-            logger.warning(
-                "Browserbase connection failed; falling back to local browser: %s",
-                type(exc).__name__,
-            )
-            if browser:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
-
     local_attempts = [
         ("Google Chrome", {"channel": "chrome"}),
         ("Chromium", {}),
     ]
     for name, options in local_attempts:
+        browser = None
+        context = None
         try:
             browser = await playwright.chromium.launch(
                 headless=True,
@@ -281,15 +179,12 @@ async def start_managed_browser(playwright, viewport, mobile=False, context_id=N
                     await context.close()
                 except Exception:
                     pass
-                context = None
             if browser:
                 try:
                     await browser.close()
                 except Exception:
                     pass
-                browser = None
-
-    raise RuntimeError("تعذر تشغيل Browserbase أو المتصفح المحلي. " + " | ".join(errors)[:1000])
+    raise RuntimeError("تعذر تشغيل Google Chrome أو Chromium المحلي. " + " | ".join(errors)[:1000])
 
 
 def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> str:
@@ -318,7 +213,7 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
 def redact_diagnostic_text(value: str) -> str:
     """Remove tokens and credential-like values before sending diagnostics."""
     text = str(value or "")
-    for secret in (TOKEN, os.getenv("BROWSERBASE_API_KEY", "")):
+    for secret in (TOKEN,):
         if secret:
             text = text.replace(secret, "[مخفي]")
     text = re.sub(
@@ -657,7 +552,6 @@ async def format_page_diagnostics(page, diagnostics):
         ("تفاصيل التوجيه وترويسات الخادم/الكاش (بدون بيانات دخول)", "asset_response_details"),
         ("استجابات ملفات JavaScript من المتصفح", "script_responses"),
         ("فحص محتوى ملفات JavaScript التي استلمها المتصفح", "script_body_checks"),
-        ("مقارنة طلب الملفات عبر جلسة Browserbase وملفات الارتباط", "browser_context_asset_checks"),
         ("طلبات فاشلة", "failed_requests"),
         ("استجابات موارد الصفحة", "document_responses"),
         ("HTTP errors", "http_errors"),
@@ -868,8 +762,7 @@ async def probe_javascript_assets(page, browser_context=None, diagnostics=None, 
     return ["لم يسجل المتصفح أي استجابة لملف JavaScript خارجي."]
 
 
-async def probe_assets_with_browser_context(browser_context, diagnostics, limit=4):
-    """Fetch the exact QUREO JS URLs through Playwright's context-bound API client.
+
 
     The request context shares the browser context's cookies. It is a diagnostic
     comparison only: responses stay in memory and are never rewritten or executed.
@@ -1422,7 +1315,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         probe_context = None
         try:
             playwright = await async_playwright().start()
-            browser, probe_context, browser_name, _browserbase_session_id = await start_managed_browser(
+            browser, probe_context, browser_name, _browser_session_id = await start_managed_browser(
                 playwright,
                 viewport={"width": 1365, "height": 900},
                 mobile=False,
@@ -1921,24 +1814,9 @@ async def login_to_qureo(
     context = None
     page = None
 
-    browserbase_session_id = None
     browser_errors = []
 
     try:
-        try:
-            browserbase_context_id = await get_or_create_browserbase_context(user_id)
-        except Exception as context_error:
-            browserbase_context_id = None
-            logger.warning(
-                "Could not create persistent Browserbase context for user %s: %s",
-                user_id, type(context_error).__name__,
-            )
-        browser, context, browser_name, browserbase_session_id = await start_managed_browser(
-            playwright,
-            viewport={"width": 412, "height": 915},
-            mobile=True,
-            context_id=browserbase_context_id,
-        )
         page = await context.new_page()
         try:
             await page.set_viewport_size({"width": 412, "height": 915})
@@ -2020,10 +1898,6 @@ async def login_to_qureo(
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
                 direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
-                browser_context_asset_checks = await probe_assets_with_browser_context(
-                    context, diagnostics, limit=4
-                )
-                diagnostics["browser_context_asset_checks"] = browser_context_asset_checks
                 direct_navigation_checks = await compare_assets_as_direct_navigation(
                     context, diagnostics, limit=3
                 )
@@ -2052,8 +1926,6 @@ async def login_to_qureo(
                         + first_attempt_diagnostic[:400]
                         + " | فحص استجابات المتصفح: "
                         + " | ".join(direct_asset_checks[:3])[:400]
-                        + " | مقارنة الطلب عبر جلسة Browserbase وملفات الارتباط: "
-                        + " | ".join(browser_context_asset_checks[:4])[:900]
                         + " | مقارنة فتح الملفات مباشرة في Chrome: "
                         + " | ".join(direct_navigation_checks[:3])[:700]
                         + " | "
@@ -2271,8 +2143,6 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
-            "browserbase_session_id": browserbase_session_id,
-            "browserbase_context_id": browserbase_context_id,
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
