@@ -3287,9 +3287,18 @@ def main():
     with db_connect():
         pass
 
+    async def configure_bot_commands(application):
+        # Telegram shows its native Start button before the first activation.
+        # These commands remain available from the bot menu afterward.
+        await application.bot.set_my_commands([
+            BotCommand("start", "ابدأ استخدام Qureo Meta"),
+            BotCommand("cancel", "إلغاء العملية الحالية"),
+        ])
+
     app = (
         Application.builder()
         .token(TOKEN)
+        .post_init(configure_bot_commands)
         .connect_timeout(20)
         .read_timeout(30)
         .write_timeout(30)
@@ -3311,16 +3320,6 @@ def main():
         MessageHandler(filters.TEXT & ~filters.COMMAND, credential_handler)
     )
     app.add_error_handler(error_handler)
-
-    async def configure_bot_commands(application):
-        # Shows /start in Telegram's command menu for users who have already
-        # opened the bot; Telegram itself displays the initial Start button.
-        await application.bot.set_my_commands([
-            BotCommand("start", "ابدأ استخدام Qureo Meta"),
-            BotCommand("cancel", "إلغاء العملية الحالية"),
-        ])
-
-    app.post_init = configure_bot_commands
 
     logger.info("Qureo Meta bot started")
     ADMIN_LOGS.append(f"{datetime.now(timezone.utc).isoformat()} — بدأ تشغيل البوت")
