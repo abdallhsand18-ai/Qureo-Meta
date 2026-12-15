@@ -1,6 +1,21 @@
 import asyncio
 import logging
 import hashlib
+import json
+import urllib.request
+import urllib.error
+import glob
+import html
+import arabic_reshaper
+from bidi.algorithm import get_display
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_RIGHT, TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table, TableStyle
 import ipaddress
 import os
 
@@ -1144,6 +1159,260 @@ async def show_research_review(message, data):
     await message.reply_text("\n".join(lines), reply_markup=research_review_keyboard())
 
 
+
+
+# =========================================================
+# Gemini research generation + Arabic PDF delivery
+# =========================================================
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+
+
+def shape_arabic(value):
+    value = str(value or "")
+    try:
+        return get_display(arabic_reshaper.reshape(value))
+    except Exception:
+        return value
+
+
+def register_arabic_pdf_font():
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabicUI-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    candidates.extend(glob.glob("/usr/share/fonts/**/*Naskh*Arabic*.ttf", recursive=True))
+    for font_path in candidates:
+        if os.path.isfile(font_path):
+            try:
+                pdfmetrics.registerFont(TTFont("QureoArabic", font_path))
+                return "QureoArabic"
+            except Exception:
+                continue
+    raise RuntimeError("لم يتم العثور على خط عربي صالح لإنشاء PDF. تحقق من تثبيت fonts-noto-core.")
+
+
+def call_gemini_research(data):
+    if not GEMINI_API_KEY:
+        raise RuntimeError("مفتاح GEMINI_API_KEY غير موجود في متغيرات بيئة الاستضافة.")
+    path_name = RESEARCH_PATHS.get(data.get("research_path"), "")
+    subject = data.get("research_subject", "")
+    question = data.get("research_question", "")
+    names = data.get("team_names", [])
+    roles = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
+    team = "\n".join(f"- {name}: {roles[i % len(roles)]}" for i, name in enumerate(names))
+    prompt = f"""
+أنت مساعد أكاديمي متخصص في إعداد مشروعات طلاب الصف الثاني الثانوي في مصر.
+اكتب مسودة بحث عربية علمية متوازنة ومنظمة وقابلة للمراجعة البشرية، وليست ضمانًا لدرجة دراسية.
+المسار: {path_name}
+المادة: {subject}
+السؤال البحثي/العنوان: {question}
+أعضاء الفريق وتوزيع أدوار مقترح:
+{team}
+
+متطلبات الإخراج:
+- اكتب بالعربية الفصحى الواضحة، من 2200 إلى 2800 كلمة تقريبًا.
+- لا تخترع أرقامًا أو نتائج تجارب أو استبيانات أو اقتباسات أو مراجع.
+- إذا لم تتوفر بيانات ميدانية، اذكر بوضوح أن النتائج تحليل نظري ولا تدّع إجراء استبيان.
+- استخدم عناوين أقسام واضحة تبدأ كل واحدة بسطر مستقل مسبوق بعلامة ##.
+- الهيكل: عنوان البحث، ملخص، مقدمة، مشكلة البحث وأسئلته، الأهداف والأهمية، المنهجية وحدود البحث، محاور البحث، تحليل ومناقشة، النتائج، التوصيات، الخاتمة، المراجع المقترحة.
+- وزّع المحاور والأدوار على أسماء الفريق المذكورة دون ادعاء أن الطلاب نفذوا أعمالًا لم ينفذوها.
+- اجعل المراجع حقيقية ومعروفة فقط إن كنت واثقًا منها؛ وإلا اكتب "مصادر يلزم على الفريق التحقق منها" ولا تنسب بيانات غير مؤكدة.
+- أضف في النهاية فقرة تؤكد ضرورة مراجعة المعلم والتحقق من متطلبات الوزارة والمدرسة قبل التسليم.
+- لا تكتب تنسيق Markdown معقدًا أو جداول عريضة. لا تضع ملاحظات خارج البحث.
+"""
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.35,
+            "maxOutputTokens": 8192,
+        },
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:900]
+        except Exception:
+            detail = str(exc)
+        raise RuntimeError(f"Gemini API رفض الطلب (HTTP {exc.code}): {detail}")
+    except Exception as exc:
+        raise RuntimeError(f"تعذر الاتصال بـ Gemini: {type(exc).__name__}: {str(exc)[:500]}")
+    candidates = result.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    text_parts = [part.get("text", "") for part in parts if part.get("text")]
+    generated = "\n".join(text_parts).strip()
+    if not generated:
+        feedback = result.get("promptFeedback", {})
+        raise RuntimeError(f"Gemini لم يُرجع نصًا صالحًا. {str(feedback)[:500]}")
+    return generated
+
+
+def create_research_pdf(data, research_text):
+    font_name = register_arabic_pdf_font()
+    output = tempfile.NamedTemporaryFile(prefix="qureo_research_", suffix=".pdf", delete=False)
+    output_path = output.name
+    output.close()
+    page_w, page_h = A4
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        rightMargin=2*cm, leftMargin=2*cm,
+        topMargin=2.3*cm, bottomMargin=2.1*cm,
+        title=data.get("research_question", "المشروع البحثي"),
+        author="Qureo Meta",
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ArabicTitle", parent=styles["Title"], fontName=font_name,
+        fontSize=21, leading=31, alignment=TA_CENTER,
+        textColor=colors.HexColor("#12345A"), spaceAfter=18,
+    )
+    heading_style = ParagraphStyle(
+        "ArabicHeading", parent=styles["Heading2"], fontName=font_name,
+        fontSize=16, leading=24, alignment=TA_RIGHT,
+        textColor=colors.HexColor("#12345A"), spaceBefore=12, spaceAfter=8,
+    )
+    body_style = ParagraphStyle(
+        "ArabicBody", parent=styles["BodyText"], fontName=font_name,
+        fontSize=12, leading=20, alignment=TA_RIGHT,
+        textColor=colors.HexColor("#20242A"), spaceAfter=8,
+    )
+    small_style = ParagraphStyle(
+        "ArabicSmall", parent=body_style, fontSize=10, leading=16,
+        textColor=colors.HexColor("#555555"),
+    )
+    story = []
+    story.append(Spacer(1, 2.0*cm))
+    story.append(Paragraph(shape_arabic("جمهورية مصر العربية"), body_style))
+    story.append(Paragraph(shape_arabic("وزارة التربية والتعليم والتعليم الفني"), body_style))
+    story.append(Spacer(1, 1.2*cm))
+    story.append(Paragraph(shape_arabic("المشروع البحثي — الصف الثاني الثانوي"), title_style))
+    story.append(Spacer(1, 0.5*cm))
+    story.append(Paragraph(shape_arabic(data.get("research_question", "")), title_style))
+    cover_rows = [
+        [Paragraph(shape_arabic("المسار الدراسي"), body_style), Paragraph(shape_arabic(RESEARCH_PATHS.get(data.get("research_path"), "")), body_style)],
+        [Paragraph(shape_arabic("المادة"), body_style), Paragraph(shape_arabic(data.get("research_subject", "")), body_style)],
+        [Paragraph(shape_arabic("الفريق"), body_style), Paragraph(shape_arabic("، ".join(data.get("team_names", []))), body_style)],
+    ]
+    cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="RIGHT")
+    cover_table.setStyle(TableStyle([
+        ("GRID", (0,0), (-1,-1), 0.7, colors.HexColor("#456789")),
+        ("BACKGROUND", (0,0), (0,-1), colors.HexColor("#E8EFF7")),
+        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("LEFTPADDING", (0,0), (-1,-1), 8),
+        ("RIGHTPADDING", (0,0), (-1,-1), 8),
+        ("TOPPADDING", (0,0), (-1,-1), 9),
+        ("BOTTOMPADDING", (0,0), (-1,-1), 9),
+    ]))
+    story.append(Spacer(1, 0.6*cm))
+    story.append(cover_table)
+    story.append(Spacer(1, 1.0*cm))
+    story.append(Paragraph(shape_arabic("أسماء الفريق والأدوار المقترحة"), heading_style))
+    role_names = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
+    team_rows = [[Paragraph(shape_arabic("اسم الطالب"), body_style), Paragraph(shape_arabic("الدور المقترح"), body_style)]]
+    for i, name in enumerate(data.get("team_names", [])):
+        team_rows.append([Paragraph(shape_arabic(name), body_style), Paragraph(shape_arabic(role_names[i % len(role_names)]), body_style)])
+    team_table = Table(team_rows, colWidths=[7.5*cm, 7.5*cm], hAlign="RIGHT")
+    team_table.setStyle(TableStyle([
+        ("GRID", (0,0), (-1,-1), 0.6, colors.HexColor("#7890A8")),
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#E8EFF7")),
+        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("RIGHTPADDING", (0,0), (-1,-1), 8),
+    ]))
+    story.append(team_table)
+    story.append(Spacer(1, 1.0*cm))
+    story.append(Paragraph(shape_arabic("اسم المعلم المشرف: ........................................"), body_style))
+    story.append(Paragraph(shape_arabic("تاريخ التسليم: مارس 2027"), body_style))
+    story.append(PageBreak())
+
+    lines = [line.strip() for line in research_text.splitlines() if line.strip()]
+    headings = [line.lstrip("# ").strip() for line in lines if line.startswith("#")]
+    story.append(Paragraph(shape_arabic("فهرس المحتويات"), title_style))
+    for index, heading in enumerate(headings, 1):
+        story.append(Paragraph(shape_arabic(f"{index}. {heading}"), body_style))
+    story.append(PageBreak())
+
+    for line in lines:
+        clean = line.strip()
+        if clean.startswith("#"):
+            heading = clean.lstrip("# ").strip()
+            story.append(Paragraph(shape_arabic(heading), heading_style))
+        else:
+            safe = html.escape(clean).replace("\n", "<br/>")
+            story.append(Paragraph(shape_arabic(safe), body_style))
+
+    story.append(PageBreak())
+    story.append(Paragraph(shape_arabic("إفصاح استخدام أدوات الذكاء الاصطناعي"), title_style))
+    disclosure = (
+        "استُخدمت أداة ذكاء اصطناعي للمساعدة في تنظيم الأفكار وصياغة مسودة أولية. "
+        "يتحمل أعضاء الفريق مسؤولية مراجعة المعلومات والتحقق من المصادر والبيانات، "
+        "وتعديل المحتوى بما يعكس عملهم الفعلي، والالتزام بتعليمات المعلم والمدرسة والوزارة."
+    )
+    story.append(Paragraph(shape_arabic(disclosure), body_style))
+
+    def decorate(canvas, document):
+        canvas.saveState()
+        canvas.setStrokeColor(colors.HexColor("#173B63"))
+        canvas.setLineWidth(1)
+        canvas.rect(0.8*cm, 0.8*cm, page_w-1.6*cm, page_h-1.6*cm)
+        canvas.setFont(font_name, 9)
+        canvas.setFillColor(colors.HexColor("#53677D"))
+        canvas.drawRightString(page_w-2*cm, 1.25*cm, shape_arabic(f"Qureo Meta  |  صفحة {document.page}"))
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
+    return output_path
+
+
+async def generate_and_send_research(query, update, context):
+    user_id = update.effective_user.id
+    data = dict(context.user_data)
+    status = await context.bot.send_message(
+        chat_id=user_id,
+        text="⏳ جاري إعداد البحث باستخدام Gemini ثم تنسيقه في PDF عربي. قد يستغرق ذلك دقيقة أو أكثر.",
+    )
+    pdf_path = None
+    try:
+        await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
+        research_text = await asyncio.to_thread(call_gemini_research, data)
+        pdf_path = await asyncio.to_thread(create_research_pdf, data, research_text)
+        filename = f"بحث_{data.get('research_subject','مشروع')}.pdf"
+        with open(pdf_path, "rb") as document:
+            await context.bot.send_document(
+                chat_id=user_id,
+                document=document,
+                filename=filename[:80],
+                caption="📄 تم إنشاء مسودة المشروع البحثي بصيغة PDF. راجع المعلومات والمراجع مع المعلم قبل التسليم.",
+            )
+        await status.edit_text("✅ تم إنشاء ملف PDF وإرساله بنجاح.")
+        audit("research_pdf_generated", f"user_id={user_id}; subject={data.get('research_subject','')}", user_id)
+        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+            context.user_data.pop(key, None)
+    except Exception as exc:
+        logger.exception("Research PDF generation failed")
+        await status.edit_text(
+            "❌ لم نتمكن من إنشاء البحث هذه المرة.\n\n"
+            + str(exc)[:2500]
+            + "\n\nتحقق من صلاحية GEMINI_API_KEY وحدود الاستخدام، ثم حاول مرة أخرى."
+        )
+        audit("research_pdf_failed", f"user_id={user_id}; error={type(exc).__name__}", user_id)
+    finally:
+        if pdf_path and os.path.exists(pdf_path):
+            try:
+                os.remove(pdf_path)
+            except OSError:
+                pass
+
+
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")],
@@ -1962,9 +2231,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if any(not context.user_data.get(key) for key in required) or len(context.user_data.get("team_names", [])) != context.user_data.get("team_size"):
             await safe_edit(query, "بعض البيانات ناقصة. راجع بيانات المشروع من البداية.", reply_markup=research_path_keyboard())
             return
-        await safe_edit(query, "✅ تم تأكيد البيانات. إنشاء PDF وربط Gemini ستكون الخطوة البرمجية التالية؛ لم يتم إنشاء ملف بعد.",
-            reply_markup=main_menu_keyboard())
-        audit("research_details_confirmed", f"user_id={update.effective_user.id}; subject={context.user_data.get('research_subject')}", update.effective_user.id)
+        if not GEMINI_API_KEY:
+            await safe_edit(query, "⚠️ مفتاح Gemini غير موجود في الاستضافة. أضف GEMINI_API_KEY إلى Environment Variables ثم أعد النشر.")
+            return
+        await safe_edit(query, "🚀 تم تأكيد البيانات. بدأ إنشاء البحث وملف PDF...")
+        await generate_and_send_research(query, update, context)
         return
 
     if data == "restart":
