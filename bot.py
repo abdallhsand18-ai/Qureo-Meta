@@ -1925,7 +1925,14 @@ async def login_to_qureo(
     browser_errors = []
 
     try:
-        browserbase_context_id = await get_or_create_browserbase_context(user_id)
+        try:
+            browserbase_context_id = await get_or_create_browserbase_context(user_id)
+        except Exception as context_error:
+            browserbase_context_id = None
+            logger.warning(
+                "Could not create persistent Browserbase context for user %s: %s",
+                user_id, type(context_error).__name__,
+            )
         browser, context, browser_name, browserbase_session_id = await start_managed_browser(
             playwright,
             viewport={"width": 412, "height": 915},
