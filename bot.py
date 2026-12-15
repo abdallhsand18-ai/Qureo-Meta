@@ -1105,7 +1105,12 @@ RESEARCH_SUBJECTS = {
 }
 RESEARCH_TEAM_SIZES = (1, 3, 4, 5, 6)
 
-FEATURE_LABELS = {"research": "📄 إنشاء الأبحاث", "qureo": "🌐 خدمات QUREO", "languages": "🌍 خدمات اللغات"}
+FEATURE_LABELS = {
+    "research": "📄 إنشاء الأبحاث",
+    "qureo": "🌐 خدمات QUREO",
+    "school_ar": "🇪🇬 المدارس الحكومية العربي",
+    "school_en": "🌍 مدارس اللغات",
+}
 
 
 def feature_enabled(feature):
@@ -1114,7 +1119,9 @@ def feature_enabled(feature):
 
 def feature_for_callback(data):
     if data.startswith("research_"): return "research"
-    if data.startswith(("school_", "grade_", "course_", "begin_login", "scan_files", "download_file:", "session_", "back_", "cancel_login", "close_session")): return "qureo"
+    if data == "school_ar": return "school_ar"
+    if data == "school_en": return "school_en"
+    if data.startswith(("grade_", "course_", "begin_login", "scan_files", "download_file:", "session_", "back_", "cancel_login", "close_session")): return "qureo"
     return None
 
 
@@ -1699,7 +1706,9 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             audit("research_request_" + new_status, f"request_id={request_id}; user_id={student_id}", update.effective_user.id)
         except Exception as exc:
             logger.exception("Research request review failed")
-            await safe_edit(query, f"تعذر معالجة الطلب: {type(exc).__name__}")
+            await notify_admin_diagnostic(context.bot, "مراجعة طلب بحث", exc,
+                state="تعذر تنفيذ قبول/رفض الطلب")
+            await safe_edit(query, "تعذر تنفيذ العملية حاليًا. تم إرسال تقرير إلى الإدارة.")
         return
 
     if data == "admin_home":
@@ -1725,13 +1734,14 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
     elif data.startswith("admin_research_requests:"):
         page = max(0, int(data.split(":", 1)[1]))
         with db_connect() as connection:
-            rows = connection.execute("SELECT id,user_id,phone,status,created_at FROM research_requests ORDER BY id DESC LIMIT 6 OFFSET ?", (page*6,)).fetchall()
+            rows = connection.execute("SELECT r.id,r.user_id,r.phone,r.status,r.created_at,COALESCE(u.first_name,''),COALESCE(u.username,'') FROM research_requests r LEFT JOIN users u ON u.user_id=r.user_id ORDER BY r.id DESC LIMIT 6 OFFSET ?", (page*6,)).fetchall()
             total = connection.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0]
         lines = [f"📄 طلبات الأبحاث | الإجمالي: {total}", ""]
         buttons = []
-        for rid, uid, phone, status, created in rows:
+        for rid, uid, phone, status, created, first_name, username in rows:
             status_ar = {"pending":"⏳ قيد المراجعة","approved":"✅ مقبول","rejected":"❌ مرفوض"}.get(status,status)
-            lines.append(f"#{rid} {status_ar}\n🆔 {uid} | 📱 {phone}\n🕒 {created[:16]}")
+            display_name = first_name or (f"@{username}" if username else "اسم غير متاح")
+            lines.append(f"#{rid} {status_ar}\n👤 {display_name}\n🆔 {uid} | 📱 {phone}\n🕒 {created[:16]}")
             if status == "pending":
                 buttons.append([InlineKeyboardButton(f"✅ قبول #{rid}", callback_data=f"admin_research_accept:{rid}"), InlineKeyboardButton(f"❌ رفض #{rid}", callback_data=f"admin_research_reject:{rid}")])
         nav=[]
@@ -2246,8 +2256,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "research_start":
         context.user_data.clear()
         context.user_data["research_step"] = "phone"
-        await safe_edit(query, "📄 طلب إنشاء بحث تانية بكالوريا\n\nأرسل رقم واتساب فعالًا للتواصل معك، مع مفتاح الدولة مثل +20.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")]]))
+        await replace_query_with_photo(
+            query, "brand_sheet.jpg",
+            "📄 *مشروع تانية بكالوريا*\n\n"
+            "ابدأ طلبك، وبعد موافقة الإدارة ستختار المسار والمادة وتضيف فريقك. "
+            "سيصلك ملف PDF قابل للحفظ والمراجعة.\n\n"
+            "📱 أرسل رقم واتساب فعالًا مع مفتاح الدولة مثل +20.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")]]),
+            parse_mode="Markdown",
+        )
         return
 
     if data == "research_cancel":
@@ -2336,7 +2353,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_edit(query, "بعض البيانات ناقصة. راجع بيانات المشروع من البداية.", reply_markup=research_path_keyboard())
             return
         if not GEMINI_API_KEY:
-            await safe_edit(query, "⚠️ مفتاح Gemini غير موجود في الاستضافة. أضف GEMINI_API_KEY إلى Environment Variables ثم أعد النشر.")
+            await notify_admin_diagnostic(
+                context.bot, "إعداد Gemini", RuntimeError("GEMINI_API_KEY is not configured"),
+                state="ميزة إنشاء البحث متوقفة بسبب إعداد ناقص",
+                category_key="gemini-key-missing",
+            )
+            await safe_edit(query, "⚠️ خدمة إنشاء الملف غير متاحة حاليًا. تم تنبيه الإدارة تلقائيًا.")
             return
         await safe_edit(query, "🚀 تم تأكيد البيانات. بدأ إنشاء البحث وملف PDF...")
         await generate_and_send_research(query, update, context)
@@ -2461,8 +2483,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
             await safe_edit(query, f"╔══ 🗂️ مستودع ملفات الدرس ══╗\n\nالملفات المكتشفة: {len(items)}\nاختر ملفًا للتحقق منه وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
         except Exception as exc:
-            logger.warning("Could not scan lesson links: %s", type(exc).__name__)
-            await safe_edit(query, "تعذر فحص ملفات الصفحة الحالية. حاول مرة أخرى.", reply_markup=session_menu_keyboard())
+            logger.exception("Could not scan lesson links")
+            await notify_admin_diagnostic(context.bot, "فحص ملفات الدرس", exc,
+                state="تعذر فحص موارد صفحة الدرس")
+            await safe_edit(query, "تعذر فحص الصفحة حاليًا. تم إرسال تقرير للإدارة، حاول لاحقًا.", reply_markup=session_menu_keyboard())
         return
 
     if data.startswith("download_file:"):
