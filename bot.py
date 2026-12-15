@@ -1535,16 +1535,16 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 f"الرابط النهائي: {safe_page_url(probe_page.url)}\n"
                 f"عنوان الصفحة: {title or 'غير متاح'}\n"
                 f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\n\n"
-                f"تشخيص تحميل الصفحة:\n{extra[:2350]}\n"
-                "فحص استجابات JavaScript التي استلمها المتصفح:\n"
-                + "\n".join(direct_asset_checks[:2])[:850] + "\n"
+                "🧪 مقارنة ملفات JavaScript من نفس الاستضافة:\n"
+                + origin_diagnostic[:1550] + "\n\n"
                 + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
-                f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n"
-                + "\nفحص تحميل الملفات بطلب HTTP مباشر من نفس الاستضافة:\n"
-                + origin_diagnostic[:1250] + "\n"
+                + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n\n"
+                + "تشخيص Chrome:\n" + extra[:1150] + "\n"
+                + "فحص استجابات JavaScript من المتصفح:\n"
+                + "\n".join(direct_asset_checks[:2])[:450] + "\n"
                 + ("✅ الصفحة وملفات JavaScript لم يظهر بها خطأ MIME واضح."
                    if isinstance(status, int) and status < 400 and asset_state.get("assetsReady", False)
-                   else "⚠️ راجع تفاصيل MIME وأخطاء Console؛ HTTP 200 وحده لا يثبت تحميل JavaScript.")
+                   else "⚠️ HTTP 200 وحده لا يثبت نجاح تحميل JavaScript؛ راجع المقارنة أعلاه.")
             )
         except Exception as exc:
             detail = explain_browser_error(exc, "فحص QUREO من لوحة الإدارة")
