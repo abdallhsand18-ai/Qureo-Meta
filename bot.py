@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import hashlib
 import json
 import urllib.request
@@ -1340,17 +1341,36 @@ Writing and evidence requirements:
         headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
+    # Retry only temporary Gemini overload/server responses.
+    # Four total attempts: immediately, then after 5, 10, and 20 seconds.
+    retry_delays = (5, 10, 20)
+    transient_statuses = {408, 429, 500, 502, 503, 504}
+    for attempt in range(len(retry_delays) + 1):
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:900]
-        except Exception:
-            detail = str(exc)
-        raise RuntimeError(f"Gemini API رفض الطلب (HTTP {exc.code}): {detail}")
-    except Exception as exc:
-        raise RuntimeError(f"تعذر الاتصال بـ Gemini: {type(exc).__name__}: {str(exc)[:500]}")
+            with urllib.request.urlopen(request, timeout=180) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:900]
+            except Exception:
+                detail = str(exc)
+            if exc.code in transient_statuses and attempt < len(retry_delays):
+                delay = retry_delays[attempt]
+                logger.warning(
+                    "Gemini temporary HTTP %s; retry %s/%s in %s seconds",
+                    exc.code, attempt + 1, len(retry_delays), delay,
+                )
+                time.sleep(delay)
+                continue
+            if exc.code in transient_statuses:
+                raise RuntimeError(
+                    f"Gemini مشغول حاليًا بعد {attempt + 1} محاولات (HTTP {exc.code}). "
+                    f"حاول مرة أخرى بعد قليل. التفاصيل: {detail}"
+                )
+            raise RuntimeError(f"Gemini API رفض الطلب (HTTP {exc.code}): {detail}")
+        except Exception as exc:
+            raise RuntimeError(f"تعذر الاتصال بـ Gemini: {type(exc).__name__}: {str(exc)[:500]}")
     candidates = result.get("candidates") or []
     parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
     text_parts = [part.get("text", "") for part in parts if part.get("text")]
