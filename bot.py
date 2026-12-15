@@ -1630,7 +1630,8 @@ def db_connect():
         actor_id INTEGER, action TEXT NOT NULL, details TEXT NOT NULL
     )""")
     connection.execute("""CREATE TABLE IF NOT EXISTS research_requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,        phone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        phone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL, reviewed_by INTEGER, reviewed_at TEXT
     )""")
     connection.execute("""CREATE TABLE IF NOT EXISTS admin_errors (
@@ -2628,7 +2629,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             logger.exception("Could not scan lesson links")
             await notify_admin_diagnostic(context.bot, "فحص ملفات الدرس", exc,
-                state="تعذر فحص موارد صفحة الدرس")            await safe_edit(query, "تعذر فحص الصفحة حاليًا. تم إرسال تقرير للإدارة، حاول لاحقًا.", reply_markup=session_menu_keyboard())
+                state="تعذر فحص موارد صفحة الدرس")
+            await safe_edit(query, "تعذر فحص الصفحة حاليًا. تم إرسال تقرير للإدارة، حاول لاحقًا.", reply_markup=session_menu_keyboard())
         return
 
     if data.startswith("download_file:"):
