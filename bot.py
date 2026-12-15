@@ -271,8 +271,9 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
 def redact_diagnostic_text(value: str) -> str:
     """Remove tokens and credential-like values before sending diagnostics."""
     text = str(value or "")
-    if TOKEN:
-        text = text.replace(TOKEN, "[مخفي]")
+    for secret in (TOKEN, os.getenv("BROWSERBASE_API_KEY", "")):
+        if secret:
+            text = text.replace(secret, "[مخفي]")
     text = re.sub(
         r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[مخفي]",
