@@ -1625,8 +1625,13 @@ async def generate_and_send_research(query, update, context):
 
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📚  مسار QUREO التعليمي", callback_data="restart")],
-        [InlineKeyboardButton("📄  إنشاء مشروع بحثي احترافي", callback_data="research_start")],
+        [InlineKeyboardButton("🎓  دخول المسار التعليمي QUREO", callback_data="restart")],
+        [InlineKeyboardButton("📄  مشروع بحث تانية بكالوريا", callback_data="research_start")],
+        [
+            InlineKeyboardButton("ℹ️ دليل الاستخدام", callback_data="help_info"),
+            InlineKeyboardButton("🔐 حالة الاشتراك", callback_data="subscription_status"),
+        ],
+        [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
 
 
@@ -1791,6 +1796,12 @@ def admin_keyboard():
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_private(update):
+        await update.effective_message.reply_text("🔒 افتح لوحة الإدارة من المحادثة الخاصة مع البوت.")
+        return
+    if not update.effective_user or not await is_channel_subscribed(context.bot, update.effective_user.id):
+        await ask_channel_subscription(update.effective_message)
+        return
     if not is_admin(update):
         await update.effective_message.reply_text("⛔ غير مصرح لك بفتح لوحة الإدارة.")
         return
@@ -2321,16 +2332,21 @@ async def is_channel_subscribed(bot, user_id: int) -> bool:
 
 def subscription_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢 الاشتراك في قناة Qureo4", url=CHANNEL_URL)],
-        [InlineKeyboardButton("✅ تحققت من الاشتراك", callback_data="subscription_check")],
+        [InlineKeyboardButton("📢  اشترك في قناة Qureo4", url=CHANNEL_URL)],
+        [InlineKeyboardButton("✅  تم الاشتراك — تحقق الآن", callback_data="subscription_check")],
+        [InlineKeyboardButton("❔  طريقة الاشتراك", callback_data="subscription_help")],
     ])
 
 
 async def ask_channel_subscription(message):
     await message.reply_text(
-        "🔒 *الاشتراك مطلوب للمتابعة*\n\n"
-        "لاستخدام Qureo Meta، اشترك أولًا في قناة Qureo4، "
-        "ثم اضغط على «تحققت من الاشتراك».",
+        "🔐 *أهلًا بك في QUREO META*\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "قبل استخدام خدمات البوت، يلزم الاشتراك في قناة Qureo4.\n\n"
+        "1️⃣ اضغط زر «اشترك في قناة Qureo4».\n"
+        "2️⃣ انضم إلى القناة.\n"
+        "3️⃣ ارجع إلى هنا واضغط «تحقق الآن».\n\n"
+        "✨ الاشتراك مطلوب لجميع المستخدمين، بما في ذلك الإدارة.",
         reply_markup=subscription_keyboard(),
         parse_mode="Markdown",
     )
@@ -2358,12 +2374,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "مرحبًا بك في منصتك التعليمية الذكية.",
         parse_mode="Markdown",
     )
-    if not is_admin(update):
+    if not await is_channel_subscribed(context.bot, update.effective_user.id):
         await ask_channel_subscription(update.effective_message)
         return
     await update.effective_message.reply_text(
-        "اختر الخدمة التي تريد البدء بها:",
+        "✨ *القائمة الرئيسية*\n━━━━━━━━━━━━━━━━━━\nاختر الخدمة التي تريد استخدامها:",
         reply_markup=main_menu_keyboard(),
+        parse_mode="Markdown",
     )
 
 
@@ -2440,6 +2457,20 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data or ""
 
+    if data == "subscription_help":
+        await safe_edit(
+            query,
+            "❔ *طريقة تفعيل الاشتراك*\n\n"
+            "① افتح قناة Qureo4 من الزر بالأسفل.\n"
+            "② اضغط «انضمام» أو Join داخل Telegram.\n"
+            "③ ارجع إلى رسالة البوت.\n"
+            "④ اضغط «تم الاشتراك — تحقق الآن».\n\n"
+            "إذا كنت مشتركًا بالفعل ولم يتم التحقق، تأكد أنك تستخدم حساب Telegram نفسه.",
+            reply_markup=subscription_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
     if data == "subscription_check":
         if not update.effective_user:
             await safe_edit(query, "تعذر تحديد حسابك. أرسل /start من جديد.")
@@ -2447,25 +2478,48 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await is_channel_subscribed(context.bot, update.effective_user.id):
             await safe_edit(
                 query,
-                "❌ لم يتم العثور على اشتراكك في قناة Qureo4. اشترك أولًا ثم أعد التحقق.",
+                "⚠️ لم يظهر اشتراك هذا الحساب حتى الآن. انضم إلى القناة أولًا، ثم أعد المحاولة.",
                 reply_markup=subscription_keyboard(),
             )
             return
         await safe_edit(
             query,
-            "✅ تم التحقق من اشتراكك بنجاح!\n\nاختر الخدمة التي تريد البدء بها:",
+            "✅ *تم تأكيد اشتراكك بنجاح*\n\nأهلًا بك في QUREO META. اختر الخدمة المناسبة:",
+            reply_markup=main_menu_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "subscription_status":
+        await safe_edit(
+            query,
+            "✅ اشتراكك في قناة Qureo4 مؤكد، ويمكنك استخدام خدمات البوت.",
             reply_markup=main_menu_keyboard(),
         )
         return
 
-    if not data.startswith("admin_") and not is_admin(update):
-        if not await is_channel_subscribed(context.bot, update.effective_user.id):
-            await safe_edit(
-                query,
-                "🔒 يجب الاشتراك في قناة Qureo4 أولًا للمتابعة.",
-                reply_markup=subscription_keyboard(),
-            )
-            return
+    if data == "help_info":
+        await safe_edit(
+            query,
+            "📘 *دليل QUREO META السريع*\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎓 *المسار التعليمي:* اختر نوع المدرسة ثم الصف والمادة، وبعدها سجّل الدخول إلى حسابك.\n\n"
+            "📄 *مشروع البحث:* أرسل طلبك، وانتظر موافقة الإدارة، ثم أكمل بيانات البحث والفريق.\n\n"
+            "🔐 حافظ على سرية بيانات الدخول، ولا تشارك كلمة المرور مع أي شخص.",
+            reply_markup=main_menu_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data not in ("subscription_check", "subscription_help") and not await is_channel_subscribed(
+        context.bot, update.effective_user.id
+    ):
+        await safe_edit(
+            query,
+            "🔒 لا يمكنك المتابعة قبل الاشتراك في قناة Qureo4.",
+            reply_markup=subscription_keyboard(),
+        )
+        return
 
     if not data.startswith("admin_") and is_banned(update.effective_user.id if update.effective_user else None):
         await safe_edit(query, "🚫 تم إيقاف استخدامك لهذا البوت.")
@@ -2742,7 +2796,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     message = update.effective_message
     user_id = update.effective_user.id
-    if not is_admin(update) and not await is_channel_subscribed(context.bot, user_id):
+    if not await is_channel_subscribed(context.bot, user_id):
         await ask_channel_subscription(message)
         return
 
