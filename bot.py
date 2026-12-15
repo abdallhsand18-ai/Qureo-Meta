@@ -1517,7 +1517,7 @@ def create_research_pdf(data, research_text):
     ]
     cover_rows = [
         [Paragraph(shape(labels["path"]), body_style), Paragraph(shape(path_value), body_style)],
-        [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape(data.get("research_subject", "")), body_style)],
+        [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape("English Language" if english and is_english_research(data) else data.get("research_subject", "")), body_style)],
         [Paragraph(shape(labels["team"]), body_style), Paragraph(shape(team_separator.join(data.get("team_names", []))), body_style)],
     ]
     cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="LEFT" if english else "RIGHT")
@@ -1736,7 +1736,7 @@ async def generate_and_send_research(query, update, context):
         )
         await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
         filename = (
-            f"Research_{data.get('research_subject', 'Project')}.pdf"
+            "Research_English_Language.pdf" if is_english_research(data) else f"Research_{data.get('research_subject', 'Project')}.pdf"
             if is_english_research(data)
             else f"بحث_{data.get('research_subject', 'مشروع')}.pdf"
         )
@@ -1749,7 +1749,7 @@ async def generate_and_send_research(query, update, context):
             )
         await update_research_progress(status, 100, "اكتمل الإنشاء وتم إرسال الملف بنجاح.")
         audit("research_pdf_generated", f"user_id={user_id}; subject={data.get('research_subject','')}", user_id)
-        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+        for key in ("research_path", "research_subject", "research_language", "research_question", "team_size", "team_names", "research_step"):
             context.user_data.pop(key, None)
     except Exception as exc:
         logger.exception("Research PDF generation failed")
@@ -2054,7 +2054,10 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
 
     elif data == "admin_speed":
-        selected = int(get_setting("research_concurrency", "2"))
+        try:
+            selected = max(1, min(3, int(get_setting("research_concurrency", "2"))))
+        except (TypeError, ValueError):
+            selected = 2
         labels = {1: "🐢 هادئ — مهمة بحث واحدة", 2: "⚖️ متوازن — مهمتان معًا",
                   3: "🚀 سريع — 3 مهام معًا"}
         rows = [[InlineKeyboardButton(("✅ " if selected == value else "") + label,
@@ -2847,7 +2850,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "research_restart":
-        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+        for key in ("research_path", "research_subject", "research_language", "research_question", "team_size", "team_names", "research_step"):
             context.user_data.pop(key, None)
         await safe_edit(query, "اختر المسار الدراسي من البداية:", reply_markup=research_path_keyboard())
         return
