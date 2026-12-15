@@ -1015,7 +1015,7 @@ async def send_session_file(query, user_id, file_index):
             ".xlsx": body.startswith(b"PK"),
             ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
             ".jpg": body.startswith(b"\xff\xd8\xff"),
-            ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
+            ".jpeg": body.startswith(b"\xff\xd8\xff"),
             ".gif": body.startswith((b"GIF87a", b"GIF89a")),
         }
         if extension in signatures and not signatures[extension]:
