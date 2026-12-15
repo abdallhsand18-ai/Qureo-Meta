@@ -1772,13 +1772,13 @@ async def generate_and_send_research(query, update, context):
 def main_menu_keyboard():
     rows = []
     if feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🎓  دخول المسار التعليمي QUREO", callback_data="restart")])
+        rows.append([InlineKeyboardButton("🎓 ابدأ رحلة QUREO التعليمية", callback_data="restart")])
     if feature_enabled("research"):
-        rows.append([InlineKeyboardButton("📄  مشروع بحث تانية بكالوريا", callback_data="research_start")])
+        rows.append([InlineKeyboardButton("📘 مشروع بحث تانية بكالوريا 2027", callback_data="research_start")])
     rows.extend([
         [
-            InlineKeyboardButton("ℹ️ دليل الاستخدام", callback_data="help_info"),
-            InlineKeyboardButton("🔐 حالة الاشتراك", callback_data="subscription_status"),
+            InlineKeyboardButton("📖 دليل الاستخدام", callback_data="help_info"),
+            InlineKeyboardButton("🛡️ حالة العضوية", callback_data="subscription_status"),
         ],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
@@ -1788,9 +1788,9 @@ def main_menu_keyboard():
 def home_keyboard():
     rows = []
     if feature_enabled("school_ar") and feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🇪🇬  حكومي عربي", callback_data="school_ar")])
+        rows.append([InlineKeyboardButton("🇪🇬 حكومي عربي", callback_data="school_ar")])
     if feature_enabled("school_en") and feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🌍  مدارس لغات", callback_data="school_en")])
+        rows.append([InlineKeyboardButton("🌍 مدارس لغات", callback_data="school_en")])
     if not rows:
         rows.append([InlineKeyboardButton("🛠️ مسار QUREO متوقف للصيانة", callback_data="feature_unavailable")])
     return InlineKeyboardMarkup(rows)
@@ -2890,7 +2890,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "✨ رجعنا للقائمة الرئيسية. اختر الخدمة التي تريدها:",
             reply_markup=InlineKeyboardMarkup(
                 [list(row) for row in home_keyboard().inline_keyboard]
-                + ([[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+                + ([[InlineKeyboardButton("📘 مشروع بحث 2027", callback_data="research_start")]]
                    if feature_enabled("research") else [])
             ),
             parse_mode="Markdown",
