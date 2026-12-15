@@ -2302,6 +2302,40 @@ async def replace_query_with_photo(query, image_name: str, caption: str, reply_m
         return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
 
 
+CHANNEL_USERNAME = "@Qureo4"
+CHANNEL_URL = "https://t.me/Qureo4"
+
+
+async def is_channel_subscribed(bot, user_id: int) -> bool:
+    """Check membership in the required public Telegram channel."""
+    try:
+        member = await bot.get_chat_member(chat_id=CHANNEL_USERNAME, user_id=user_id)
+        status = str(member.status).lower()
+        return status in ("member", "administrator", "creator") or (
+            status == "restricted" and bool(getattr(member, "is_member", False))
+        )
+    except Exception as exc:
+        logger.warning("Channel membership check failed: %s", type(exc).__name__)
+        return False
+
+
+def subscription_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📢 الاشتراك في قناة Qureo4", url=CHANNEL_URL)],
+        [InlineKeyboardButton("✅ تحققت من الاشتراك", callback_data="subscription_check")],
+    ])
+
+
+async def ask_channel_subscription(message):
+    await message.reply_text(
+        "🔒 *الاشتراك مطلوب للمتابعة*\n\n"
+        "لاستخدام Qureo Meta، اشترك أولًا في قناة Qureo4، "
+        "ثم اضغط على «تحققت من الاشتراك».",
+        reply_markup=subscription_keyboard(),
+        parse_mode="Markdown",
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     record_user(update.effective_user)
     if is_banned(update.effective_user.id if update.effective_user else None):
@@ -2321,14 +2355,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         update.effective_message, "welcome.jpg",
         "🕷️ *QUREO META*\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        "مرحبًا بك في منصتك التعليمية الذكية.\n\n"
-        "اختر الخدمة التي تريد البدء بها:",
-        reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton("📚  مسار QUREO التعليمي", callback_data="restart")],
-             [InlineKeyboardButton("📄  إنشاء مشروع بحثي احترافي", callback_data="research_start")]]
-            + ([[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]] if is_admin(update) else [])
-        ),
+        "مرحبًا بك في منصتك التعليمية الذكية.",
         parse_mode="Markdown",
+    )
+    if not is_admin(update):
+        await ask_channel_subscription(update.effective_message)
+        return
+    await update.effective_message.reply_text(
+        "اختر الخدمة التي تريد البدء بها:",
+        reply_markup=main_menu_keyboard(),
     )
 
 
@@ -2404,6 +2439,33 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             raise
 
     data = query.data or ""
+
+    if data == "subscription_check":
+        if not update.effective_user:
+            await safe_edit(query, "تعذر تحديد حسابك. أرسل /start من جديد.")
+            return
+        if not await is_channel_subscribed(context.bot, update.effective_user.id):
+            await safe_edit(
+                query,
+                "❌ لم يتم العثور على اشتراكك في قناة Qureo4. اشترك أولًا ثم أعد التحقق.",
+                reply_markup=subscription_keyboard(),
+            )
+            return
+        await safe_edit(
+            query,
+            "✅ تم التحقق من اشتراكك بنجاح!\n\nاختر الخدمة التي تريد البدء بها:",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if not data.startswith("admin_") and not is_admin(update):
+        if not await is_channel_subscribed(context.bot, update.effective_user.id):
+            await safe_edit(
+                query,
+                "🔒 يجب الاشتراك في قناة Qureo4 أولًا للمتابعة.",
+                reply_markup=subscription_keyboard(),
+            )
+            return
 
     if not data.startswith("admin_") and is_banned(update.effective_user.id if update.effective_user else None):
         await safe_edit(query, "🚫 تم إيقاف استخدامك لهذا البوت.")
@@ -2680,6 +2742,9 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     message = update.effective_message
     user_id = update.effective_user.id
+    if not is_admin(update) and not await is_channel_subscribed(context.bot, user_id):
+        await ask_channel_subscription(message)
+        return
 
     admin_action = context.user_data.get("admin_action")
     if admin_action:
