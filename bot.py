@@ -1067,8 +1067,86 @@ async def send_session_file(query, user_id, file_index):
                 pass
 
 
+
+# Research project button flow
+RESEARCH_PATHS = {
+    "med": "🩺 مسار الطب وعلوم الحياة",
+    "engineering": "💻 مسار الهندسة وعلوم الحاسب",
+    "business": "📊 مسار الأعمال",
+    "arts": "🎨 مسار الآداب والفنون",
+}
+RESEARCH_COMMON = ["اللغة العربية", "اللغة الأجنبية الأولى", "التاريخ المصري"]
+RESEARCH_SUBJECTS = {
+    "med": ["الفيزياء", "الكيمياء", "الأحياء"],
+    "engineering": ["الرياضيات", "الفيزياء", "البرمجة والذكاء الاصطناعي"],
+    "business": ["الاقتصاد", "المحاسبة", "الرياضيات"],
+    "arts": ["علم النفس", "الجغرافيا"],
+}
+RESEARCH_TEAM_SIZES = (1, 3, 4, 5, 6)
+
+
+def research_path_keyboard():
+    rows = [[InlineKeyboardButton(label, callback_data=f"research_path:{key}")]
+            for key, label in RESEARCH_PATHS.items()]
+    rows.append([InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def research_subject_keyboard(path):
+    subjects = RESEARCH_COMMON + RESEARCH_SUBJECTS.get(path, [])
+    rows = []
+    for index in range(0, len(subjects), 2):
+        rows.append([InlineKeyboardButton(name, callback_data=f"research_subject:{index+j}:{path}")
+                     for j, name in enumerate(subjects[index:index+2])])
+    rows.append([
+        InlineKeyboardButton("🔙 رجوع للمسارات", callback_data="research_back_paths"),
+        InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def research_team_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 طالب واحد (حالة فردية)", callback_data="research_team:1")],
+        [InlineKeyboardButton("3 طلاب", callback_data="research_team:3"),
+         InlineKeyboardButton("4 طلاب", callback_data="research_team:4")],
+        [InlineKeyboardButton("5 طلاب", callback_data="research_team:5"),
+         InlineKeyboardButton("6 طلاب", callback_data="research_team:6")],
+        [InlineKeyboardButton("🔙 تعديل السؤال", callback_data="research_back_question"),
+         InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")],
+    ])
+
+
+def research_review_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ تأكيد وبدء إنشاء الملف الآن", callback_data="research_confirm")],
+        [InlineKeyboardButton("🔄 تعديل البيانات من البداية", callback_data="research_restart")],
+        [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")],
+    ])
+
+
+def research_request_get(request_id):
+    with db_connect() as connection:
+        return connection.execute(
+            "SELECT user_id, phone, status FROM research_requests WHERE id=?", (request_id,)
+        ).fetchone()
+
+
+async def show_research_review(message, data):
+    lines = [
+        "📋 مراجعة بيانات المشروع البحثي", "",
+        f"🧭 المسار: {RESEARCH_PATHS.get(data.get('research_path'), 'غير محدد')}",
+        f"📚 المادة: {data.get('research_subject', 'غير محددة')}",
+        f"🔎 السؤال البحثي: {data.get('research_question', 'غير محدد')}",
+        f"👥 عدد الفريق: {data.get('team_size', 0)}", "👤 أسماء الفريق:",
+    ]
+    lines.extend(f"{i}. {name}" for i, name in enumerate(data.get("team_names", []), 1))
+    await message.reply_text("\n".join(lines), reply_markup=research_review_keyboard())
+
+
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")],
         [InlineKeyboardButton("↻ إعادة تشغيل القائمة", callback_data="restart")],
     ])
 
@@ -1099,6 +1177,11 @@ def db_connect():
     connection.execute("""CREATE TABLE IF NOT EXISTS audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
         actor_id INTEGER, action TEXT NOT NULL, details TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS research_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        phone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL, reviewed_by INTEGER, reviewed_at TEXT
     )""")
     connection.commit()
     try:
@@ -1276,6 +1359,39 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data.startswith("admin_research_accept:") or data.startswith("admin_research_reject:"):
+        action, raw_id = data.split(":", 1)
+        try:
+            request_id = int(raw_id)
+            row = research_request_get(request_id)
+            if not row:
+                await safe_edit(query, "الطلب غير موجود.")
+                return
+            student_id, phone, status = row
+            if status != "pending":
+                await safe_edit(query, f"تمت معالجة الطلب مسبقًا: {status}.")
+                return
+            new_status = "approved" if action == "admin_research_accept" else "rejected"
+            with db_connect() as connection:
+                connection.execute(
+                    "UPDATE research_requests SET status=?, reviewed_by=?, reviewed_at=? WHERE id=? AND status='pending'",
+                    (new_status, update.effective_user.id, datetime.now(timezone.utc).isoformat(), request_id),
+                )
+            if new_status == "approved":
+                await context.bot.send_message(chat_id=student_id,
+                    text="✅ تمت الموافقة على طلبك! ابدأ باختيار المسار الدراسي:",
+                    reply_markup=research_path_keyboard())
+                await safe_edit(query, f"✅ تمت الموافقة على الطلب.\n📱 واتساب: {phone}\n🆔 Telegram: {student_id}")
+            else:
+                await context.bot.send_message(chat_id=student_id,
+                    text="❌ نعتذر، لم تتم الموافقة على طلب إنشاء البحث. يمكنك التواصل مع الإدارة.")
+                await safe_edit(query, f"❌ تم رفض الطلب.\n📱 واتساب: {phone}\n🆔 Telegram: {student_id}")
+            audit("research_request_" + new_status, f"request_id={request_id}; user_id={student_id}", update.effective_user.id)
+        except Exception as exc:
+            logger.exception("Research request review failed")
+            await safe_edit(query, f"تعذر معالجة الطلب: {type(exc).__name__}")
+        return
 
     if data == "admin_home":
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
@@ -1659,9 +1775,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "╚════════════════════════╝\n\n"
         "◈ بوابتك الذكية إلى عالم التعلّم\n"
         "◈ اختر مسار المدرسة للمتابعة:",
-        reply_markup=(
-            InlineKeyboardMarkup([list(row) for row in home_keyboard().inline_keyboard] + [[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]])
-            if is_admin(update) else home_keyboard()
+        reply_markup=InlineKeyboardMarkup(
+            [list(row) for row in home_keyboard().inline_keyboard]
+            + [[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+            + ([[InlineKeyboardButton("👑 لوحة الإدارة", callback_data="admin_home")]] if is_admin(update) else [])
         ),
         parse_mode="Markdown",
     )
@@ -1751,6 +1868,81 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not is_private(update):
         await safe_edit(query, "🔒 استخدم البوت في محادثة خاصة.")
+        return
+
+    if data == "research_start":
+        context.user_data.clear()
+        context.user_data["research_step"] = "phone"
+        await safe_edit(query, "📄 طلب إنشاء بحث تانية بكالوريا\n\nأرسل رقم واتساب فعالًا للتواصل معك، مع مفتاح الدولة مثل +20.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")]]))
+        return
+
+    if data == "research_cancel":
+        for key in list(context.user_data):
+            if key.startswith("research_") or key in ("team_size", "team_names"):
+                context.user_data.pop(key, None)
+        await safe_edit(query, "تم إلغاء عملية إنشاء البحث.", reply_markup=main_menu_keyboard())
+        return
+
+    if data == "research_back_paths":
+        await safe_edit(query, "اختر المسار الدراسي:", reply_markup=research_path_keyboard())
+        return
+
+    if data.startswith("research_path:"):
+        path = data.split(":", 1)[1]
+        if path not in RESEARCH_PATHS:
+            await safe_edit(query, "اختيار المسار غير صالح.", reply_markup=research_path_keyboard())
+            return
+        context.user_data["research_path"] = path
+        await safe_edit(query, "📚 اختر المادة الدراسية:", reply_markup=research_subject_keyboard(path))
+        return
+
+    if data.startswith("research_subject:"):
+        try:
+            _, raw_index, path = data.split(":", 2)
+            subject = (RESEARCH_COMMON + RESEARCH_SUBJECTS[path])[int(raw_index)]
+        except (ValueError, KeyError, IndexError):
+            await safe_edit(query, "اختيار المادة غير صالح.", reply_markup=research_path_keyboard())
+            return
+        context.user_data["research_subject"] = subject
+        context.user_data["research_step"] = "question"
+        await safe_edit(query, "🔎 اكتب السؤال البحثي أو عنوان البحث الذي اختاره فريقك:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
+        return
+
+    if data == "research_back_question":
+        context.user_data["research_step"] = "question"
+        await safe_edit(query, "🔎 أرسل السؤال البحثي من جديد:")
+        return
+
+    if data.startswith("research_team:"):
+        try:
+            size = int(data.split(":", 1)[1])
+        except ValueError:
+            size = 0
+        if size not in RESEARCH_TEAM_SIZES:
+            await safe_edit(query, "عدد الفريق غير صالح.", reply_markup=research_team_keyboard())
+            return
+        context.user_data["team_size"] = size
+        context.user_data["team_names"] = []
+        context.user_data["research_step"] = "team_names"
+        await safe_edit(query, f"👤 أدخل اسم الطالب الأول من أصل {size}:")
+        return
+
+    if data == "research_restart":
+        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+            context.user_data.pop(key, None)
+        await safe_edit(query, "اختر المسار الدراسي من البداية:", reply_markup=research_path_keyboard())
+        return
+
+    if data == "research_confirm":
+        required = ("research_path", "research_subject", "research_question", "team_size", "team_names")
+        if any(not context.user_data.get(key) for key in required) or len(context.user_data.get("team_names", [])) != context.user_data.get("team_size"):
+            await safe_edit(query, "بعض البيانات ناقصة. راجع بيانات المشروع من البداية.", reply_markup=research_path_keyboard())
+            return
+        await safe_edit(query, "✅ تم تأكيد البيانات. إنشاء PDF وربط Gemini ستكون الخطوة البرمجية التالية؛ لم يتم إنشاء ملف بعد.",
+            reply_markup=main_menu_keyboard())
+        audit("research_details_confirmed", f"user_id={update.effective_user.id}; subject={context.user_data.get('research_subject')}", update.effective_user.id)
         return
 
     if data == "restart":
@@ -1948,6 +2140,51 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     if get_setting("maintenance", "0") == "1" and not is_admin(update):
         await message.reply_text("🛠 البوت في وضع الصيانة حاليًا.")
+        return
+
+    research_step = context.user_data.get("research_step")
+    value = (message.text or "").strip()
+    if research_step == "phone":
+        cleaned = re.sub(r"[\\s()\\-]", "", value)
+        if not re.fullmatch(r"\\+?[0-9]{8,15}", cleaned):
+            await message.reply_text("⚠️ رقم غير صالح. أرسل رقم واتساب من 8 إلى 15 رقمًا.")
+            return
+        with db_connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO research_requests(user_id, phone, status, created_at) VALUES(?, ?, 'pending', ?)",
+                (user_id, cleaned, datetime.now(timezone.utc).isoformat()))
+            request_id = cursor.lastrowid
+        context.user_data.pop("research_step", None)
+        await message.reply_text("📨 تم إرسال طلبك للإدارة، وستصلك رسالة عند القبول أو الرفض.")
+        await context.bot.send_message(chat_id=ADMIN_ID,
+            text=f"📄 طلب بحث جديد #{request_id}\n\n👤 الطالب: {update.effective_user.full_name}\n🆔 Telegram ID: {user_id}\n📱 WhatsApp: {cleaned}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ قبول وتفعيل الطلب", callback_data=f"admin_research_accept:{request_id}")],
+                [InlineKeyboardButton("❌ رفض الطلب", callback_data=f"admin_research_reject:{request_id}")]]))
+        audit("research_request_created", f"request_id={request_id}; user_id={user_id}", user_id)
+        return
+
+    if research_step == "question":
+        if len(value) < 8 or len(value) > 700:
+            await message.reply_text("اكتب سؤالًا بحثيًا واضحًا من 8 إلى 700 حرف.")
+            return
+        context.user_data["research_question"] = value
+        context.user_data["research_step"] = "team_size"
+        await message.reply_text("👥 اختر عدد أفراد الفريق:", reply_markup=research_team_keyboard())
+        return
+
+    if research_step == "team_names":
+        names = context.user_data.setdefault("team_names", [])
+        if not value or len(value) > 100:
+            await message.reply_text("أرسل اسمًا صحيحًا لا يزيد عن 100 حرف.")
+            return
+        names.append(value)
+        needed = context.user_data.get("team_size", 0)
+        if len(names) < needed:
+            await message.reply_text(f"👤 أدخل اسم الطالب رقم {len(names)+1} من أصل {needed}:")
+        else:
+            context.user_data.pop("research_step", None)
+            await show_research_review(message, context.user_data)
         return
 
     step = context.user_data.get("credential_step")
