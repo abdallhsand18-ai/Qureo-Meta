@@ -1530,18 +1530,18 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # are reported and never saved/executed as JavaScript.
             origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
             text = (
-                f"🌐 فحص QUREO باستخدام {browser_name}\\n\\n"
-                f"HTTP: {status}\\n"
-                f"الرابط النهائي: {safe_page_url(probe_page.url)}\\n"
-                f"عنوان الصفحة: {title or 'غير متاح'}\\n"
-                f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\\n\\n"
-                "🧪 مقارنة ملفات JavaScript من نفس الاستضافة:\\n"
-                + origin_diagnostic[:1550] + "\\n\\n"
-                + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\\n"
-                + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\\n\\n"
-                + "تشخيص Chrome:\\n" + extra[:1150] + "\\n"
-                + "فحص استجابات JavaScript من المتصفح:\\n"
-                + "\\n".join(direct_asset_checks[:2])[:450] + "\\n"
+                f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
+                f"HTTP: {status}\n"
+                f"الرابط النهائي: {safe_page_url(probe_page.url)}\n"
+                f"عنوان الصفحة: {title or 'غير متاح'}\n"
+                f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\n\n"
+                "🧪 مقارنة ملفات JavaScript من نفس الاستضافة:\n"
+                + origin_diagnostic[:1550] + "\n\n"
+                + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
+                + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n\n"
+                + "تشخيص Chrome:\n" + extra[:1150] + "\n"
+                + "فحص استجابات JavaScript من المتصفح:\n"
+                + "\n".join(direct_asset_checks[:2])[:450] + "\n"
                 + ("✅ الصفحة وملفات JavaScript لم يظهر بها خطأ MIME واضح."
                    if isinstance(status, int) and status < 400 and asset_state.get("assetsReady", False)
                    else "⚠️ HTTP 200 وحده لا يثبت نجاح تحميل JavaScript؛ راجع المقارنة أعلاه.")
