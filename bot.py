@@ -1970,9 +1970,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "restart":
         await close_user_session(update.effective_user.id)
         context.user_data.clear()
-        await safe_edit(query, 
-            "🕷️ *QUREO META · SYSTEM ONLINE*\n\n◈ اختر مسار المدرسة:",
-            reply_markup=home_keyboard(),
+        await safe_edit(query,
+            "🕷️ *QUREO META · SYSTEM ONLINE*\n\n◈ اختر مسار المدرسة أو خدمة البحث:",
+            reply_markup=InlineKeyboardMarkup(
+                [list(row) for row in home_keyboard().inline_keyboard]
+                + [[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+            ),
             parse_mode="Markdown",
         )
         return
