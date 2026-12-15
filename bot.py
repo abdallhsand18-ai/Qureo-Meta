@@ -25,6 +25,7 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+import httpx
 
 
 # =========================================================
@@ -135,6 +136,113 @@ def is_private(update: Update) -> bool:
 
 def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
+
+async def start_managed_browser(playwright, viewport, mobile=False):
+    """Start Browserbase cloud Chrome when configured, otherwise local Chrome/Chromium."""
+    api_key = os.getenv("BROWSERBASE_API_KEY", "").strip()
+    browser = None
+    context = None
+    session_id = None
+    errors = []
+
+    if api_key:
+        try:
+            payload = {
+                "browserSettings": {
+                    "viewport": viewport,
+                    "os": "mobile" if mobile else "linux",
+                }
+            }
+            async with httpx.AsyncClient(timeout=35) as client:
+                response = await client.post(
+                    "https://api.browserbase.com/v1/sessions",
+                    headers={
+                        "X-BB-API-Key": api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                response.raise_for_status()
+                session_data = response.json()
+
+            connect_url = session_data.get("connectUrl")
+            session_id = session_data.get("id")
+            if not connect_url or not session_id:
+                raise RuntimeError("Browserbase لم يُرجع connectUrl أو session id.")
+
+            browser = await playwright.chromium.connect_over_cdp(connect_url)
+            contexts = browser.contexts
+            context = contexts[0] if contexts else await browser.new_context()
+            try:
+                await context.set_extra_http_headers({
+                    "Accept-Language": "ar-EG,ar;q=0.9,en;q=0.8"
+                })
+            except Exception:
+                pass
+            logger.info("Browserbase cloud Chrome connected; session=%s", session_id)
+            return browser, context, "Browserbase Cloud Chrome", session_id
+        except Exception as exc:
+            errors.append(
+                f"Browserbase: {type(exc).__name__}: {str(exc)[:220]}"
+            )
+            logger.warning(
+                "Browserbase connection failed; falling back to local browser: %s",
+                type(exc).__name__,
+            )
+            if browser:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    local_attempts = [
+        ("Google Chrome", {"channel": "chrome"}),
+        ("Chromium", {}),
+    ]
+    for name, options in local_attempts:
+        try:
+            browser = await playwright.chromium.launch(
+                headless=True,
+                args=["--disable-dev-shm-usage"],
+                **options,
+            )
+            if mobile:
+                context = await browser.new_context(
+                    user_agent=ANDROID_USER_AGENT,
+                    viewport=viewport,
+                    device_scale_factor=2,
+                    is_mobile=True,
+                    has_touch=True,
+                    locale="ar-EG",
+                    timezone_id="Africa/Cairo",
+                    accept_downloads=True,
+                    java_script_enabled=True,
+                )
+            else:
+                context = await browser.new_context(
+                    viewport=viewport,
+                    locale="en-US",
+                    accept_downloads=True,
+                    java_script_enabled=True,
+                )
+            logger.info("Local browser started: %s", name)
+            return browser, context, name, None
+        except Exception as exc:
+            errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:220]}")
+            if context:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+                context = None
+            if browser:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+                browser = None
+
+    raise RuntimeError("تعذر تشغيل Browserbase أو المتصفح المحلي. " + " | ".join(errors)[:1000])
 
 
 def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> str:
@@ -1205,17 +1313,10 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         probe_context = None
         try:
             playwright = await async_playwright().start()
-            browser_name = "Google Chrome"
-            try:
-                browser = await playwright.chromium.launch(channel="chrome", headless=True)
-            except Exception:
-                browser_name = "Chromium"
-                browser = await playwright.chromium.launch(headless=True)
-            probe_context = await browser.new_context(
+            browser, probe_context, browser_name, _browserbase_session_id = await start_managed_browser(
+                playwright,
                 viewport={"width": 1365, "height": 900},
-                locale="en-US",
-                accept_downloads=True,
-                java_script_enabled=True,
+                mobile=False,
             )
             probe_page = await probe_context.new_page()
             diagnostics = attach_page_diagnostics(probe_page)
@@ -1711,74 +1812,20 @@ async def login_to_qureo(
     context = None
     page = None
 
-    # Use the actual Google Chrome channel as requested. Each user's
-    # isolated BrowserContext keeps cookies and local storage separate.
-    browser_attempts = [
-        ("Google Chrome", playwright.chromium, {"channel": "chrome"}),
-        ("Chromium", playwright.chromium, {}),
-    ]
+    browserbase_session_id = None
     browser_errors = []
 
     try:
-        for browser_name, browser_engine, launch_options in browser_attempts:
-            candidate_browser = None
-            candidate_context = None
-            try:
-                candidate_browser = await browser_engine.launch(
-                    headless=True,
-                    args=["--disable-dev-shm-usage"],
-                    **launch_options
-                )
-                candidate_context = await candidate_browser.new_context(
-                    # QUREO's asset URLs load correctly on the user's Android
-                    # browser. Start with a normal mobile Chrome profile so the
-                    # portal receives a mobile UA, viewport and touch settings.
-                    user_agent=ANDROID_USER_AGENT,
-                    viewport={"width": 412, "height": 915},
-                    device_scale_factor=2,
-                    is_mobile=True,
-                    has_touch=True,
-                    locale="ar-EG",
-                    timezone_id="Africa/Cairo",
-                    accept_downloads=True,
-                    java_script_enabled=True,
-                )
-                browser = candidate_browser
-                context = candidate_context
-                logger.info("Browser started successfully: %s", browser_name)
-                break
-            except Exception as browser_error:
-                browser_errors.append(
-                    f"{browser_name}: {type(browser_error).__name__}: "
-                    f"{str(browser_error)[:250]}"
-                )
-                logger.warning(
-                    "Browser %s failed; trying next browser. Error: %s",
-                    browser_name,
-                    type(browser_error).__name__,
-                )
-                if candidate_context:
-                    try:
-                        await candidate_context.close()
-                    except Exception:
-                        pass
-                if candidate_browser:
-                    try:
-                        await candidate_browser.close()
-                    except Exception:
-                        pass
-
-        if browser is None or context is None:
-            await playwright.stop()
-            return {
-                "ok": False,
-                "reason": (
-                    "تعذر تشغيل كل المتصفحات المثبتة. "
-                    + " | ".join(browser_errors)
-                ),
-            }
-
+        browser, context, browser_name, browserbase_session_id = await start_managed_browser(
+            playwright,
+            viewport={"width": 412, "height": 915},
+            mobile=True,
+        )
         page = await context.new_page()
+        try:
+            await page.set_viewport_size({"width": 412, "height": 915})
+        except Exception:
+            pass
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
 
@@ -2100,6 +2147,7 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
+            "browserbase_session_id": browserbase_session_id,
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
