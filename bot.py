@@ -1437,7 +1437,15 @@ def register_latin_pdf_font():
 
 def create_research_pdf(data, research_text):
     english = is_english_research(data)
-    font_name = register_latin_pdf_font() if english else register_arabic_pdf_font()
+    if english:
+        try:
+            font_name = register_latin_pdf_font()
+        except Exception:
+            # ReportLab's built-in Helvetica is always available as a final fallback.
+            logger.exception("Latin font registration failed; using built-in Helvetica")
+            font_name = "Helvetica"
+    else:
+        font_name = register_arabic_pdf_font()
     align = TA_LEFT if english else TA_RIGHT
     shape = (lambda value: str(value or "")) if english else shape_arabic
     if english:
@@ -1794,13 +1802,13 @@ async def generate_and_send_research(query, update, context):
 def main_menu_keyboard():
     rows = []
     if feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🎓 ابدأ رحلة QUREO التعليمية", callback_data="restart")])
+        rows.append([InlineKeyboardButton("🎓  QUREO  |  رحلتي التعليمية", callback_data="restart")])
     if feature_enabled("research"):
-        rows.append([InlineKeyboardButton("📘 مشروع بحث تانية بكالوريا 2027", callback_data="research_start")])
+        rows.append([InlineKeyboardButton("📘  مركز الأبحاث  |  بكالوريا 2027", callback_data="research_start")])
     rows.extend([
         [
-            InlineKeyboardButton("📖 دليل الاستخدام", callback_data="help_info"),
-            InlineKeyboardButton("🛡️ حالة العضوية", callback_data="subscription_status"),
+            InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
+            InlineKeyboardButton("🛡️ عضويتي", callback_data="subscription_status"),
         ],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
@@ -2581,19 +2589,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data.clear()
-    await send_brand_photo(
-        update.effective_message, "welcome.jpg",
-        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
-        "       🕷️ *QUREO META*\n"
-        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "أهلًا بك في مركزك التعليمي الذكي! ✨\n"
-        "📚 تعلّم، تابع ملفات الدروس، وأنشئ مشروعك البحثي في مكان واحد.\n"
-        "⚡ تجربة منظمة وخطوات واضحة من البداية حتى استلام ملفك.",
-        parse_mode="Markdown",
-    )
+    # Enforce channel membership before showing the welcome menu or any service.
     if not await is_channel_subscribed(context.bot, update.effective_user.id):
         await ask_channel_subscription(update.effective_message)
         return
+    await send_brand_photo(
+        update.effective_message, "welcome.jpg",
+        "╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       ✦ *Q U R E O   M E T A* ✦\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "أهلًا بك في منصتك التعليمية الذكية! 🚀\n"
+        "📚 مسارك الدراسي، ملفاتك، ومشروعك البحثي في تجربة واحدة.\n"
+        "✨ اختر وجهتك ودع QUREO META ينظم لك الرحلة خطوة بخطوة.",
+        parse_mode="Markdown",
+    )
     await update.effective_message.reply_text(
         "╭━━━━━━━━━━━━━━━━━━━━╮\n"
         "       ✨ *القائمة الرئيسية*\n"
@@ -3684,9 +3693,19 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_command))
     async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not update.effective_user or not await is_channel_subscribed(
+            context.bot, update.effective_user.id
+        ):
+            await ask_channel_subscription(update.effective_message)
+            return
         for key in ("admin_action", "broadcast_text", "credential_step", "username"):
             context.user_data.pop(key, None)
-        await update.effective_message.reply_text("تم إلغاء العملية الحالية.")
+        await update.effective_message.reply_text(
+            "╭━━ ✦ QUREO META ✦ ━━╮\n"
+            "✅ تم إلغاء العملية الحالية بأمان.\n"
+            "يمكنك البدء من جديد متى شئت.",
+            reply_markup=main_menu_keyboard(),
+        )
 
     app.add_handler(CommandHandler("cancel", cancel_command))
     app.add_handler(CallbackQueryHandler(button_handler))
