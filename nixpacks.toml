@@ -1,3 +1,6 @@
+[variables]
+PYTHON_VERSION = "3.14"
+
 [phases.setup]
 nixLibs = [
   "...",
@@ -24,10 +27,12 @@ nixLibs = [
   "cairo",
   "alsa-lib",
   "gtk3",
+  "libatomic",
 ]
 
 [phases.install]
 cmds = [
   "pip install --no-cache-dir -r requirements.txt",
-  "playwright install chromium",
+  "playwright install chrome",
+  "python -m py_compile bot.py",
 ]
