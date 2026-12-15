@@ -497,7 +497,8 @@ def attach_page_diagnostics(page):
                     elif response.status in (403, 404):
                         diagnosis = "التشخيص: الملف مرفوض أو غير موجود بحسب حالة HTTP."
                     else:
-                        diagnosis = "التشخيص: راجع MIME ومحتوى الاستجابة لتأكيد صلاحية ملف JavaScript."                    add_limited(
+                        diagnosis = "التشخيص: راجع MIME ومحتوى الاستجابة لتأكيد صلاحية ملف JavaScript."
+                    add_limited(
                         "script_body_checks",
                         f"HTTP {response.status} | MIME={content_type[:90]} | {verdict} "
                         f"| bytes={len(raw)} | sha256={digest[:20]}{comparison} "
