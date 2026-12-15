@@ -789,6 +789,154 @@ async def compare_assets_as_direct_navigation(browser_context, diagnostics, limi
     return results
 
 
+MAX_DOWNLOAD_BYTES = 45 * 1024 * 1024
+MAX_DISCOVERED_FILES = 8
+DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
+
+
+def session_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📂 استكشاف ملفات الدروس", callback_data="scan_files")],
+        [
+            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
+            InlineKeyboardButton("🏠 البداية", callback_data="restart"),
+        ],
+    ])
+
+
+async def discover_downloadable_files(page):
+    """Find actual lesson attachments exposed by the currently open page."""
+    found = await page.evaluate("""() => {
+      const out = [];
+      const seen = new Set();
+      const nodes = document.querySelectorAll(
+        'a[href], iframe[src], embed[src], object[data], source[src]'
+      );
+      for (const node of nodes) {
+        const raw = node.href || node.src || node.data || node.getAttribute('href') ||
+                    node.getAttribute('src') || node.getAttribute('data') || '';
+        if (!raw) continue;
+        let url;
+        try { url = new URL(raw, document.baseURI); } catch (_) { continue; }
+        if (url.protocol !== 'https:') continue;
+        const label = (node.innerText || node.getAttribute('aria-label') ||
+                       node.getAttribute('title') || node.getAttribute('download') || '')
+                       .trim().replace(/\s+/g, ' ').slice(0, 100);
+        const downloadName = node.getAttribute('download') || '';
+        const path = url.pathname.toLowerCase();
+        const isFile = /\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(path)
+                       || Boolean(downloadName);
+        if (!isFile) continue;
+        const words = (label + ' ' + path).toLowerCase();
+        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
+        if (seen.has(url.href)) continue;
+        seen.add(url.href);
+        out.push({url: url.href, label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس'});
+      }
+      return out;
+    }""")
+    candidates = []
+    for item in found:
+        url = item.get("url", "")
+        try:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+                continue
+            if host in {"localhost"} or host.endswith(".localhost"):
+                continue
+            candidates.append({
+                "url": url,
+                "label": str(item.get("label") or "ملف درس")[:100],
+            })
+        except Exception:
+            continue
+    return candidates[:MAX_DISCOVERED_FILES]
+
+
+def safe_download_filename(value, fallback="lesson-file"):
+    value = unquote(str(value or "")).replace("\\", "/").split("/")[-1]
+    value = re.sub(r"[^\w.() -]+", "_", value, flags=re.UNICODE).strip(" .")
+    if not value or value in {".", ".."}:
+        value = fallback
+    return value[:150]
+
+
+async def send_session_file(query, user_id, file_index):
+    session = SESSIONS.get(user_id)
+    if not session:
+        await safe_edit(query, "انتهت جلسة QUREO. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
+        return
+    items = session.get("download_items", [])
+    if file_index < 0 or file_index >= len(items):
+        await safe_edit(query, "رابط الملف لم يعد متاحًا. حدّث قائمة الملفات أولًا.", reply_markup=session_menu_keyboard())
+        return
+
+    item = items[file_index]
+    response = None
+    local_path = None
+    try:
+        response = await session["context"].request.get(item["url"], timeout=60000)
+        if not response.ok:
+            await safe_edit(query, f"تعذر تنزيل الملف: HTTP {response.status}.", reply_markup=session_menu_keyboard())
+            return
+        headers = response.headers
+        content_length = headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > MAX_DOWNLOAD_BYTES:
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+        body = await response.body()
+        if not body:
+            await safe_edit(query, "الملف وصل فارغًا؛ لم يتم إرساله.", reply_markup=session_menu_keyboard())
+            return
+        if len(body) > MAX_DOWNLOAD_BYTES:
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+
+        disposition = headers.get("content-disposition", "")
+        filename = None
+        match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+        if match:
+            filename = unquote(match.group(1).strip().strip('"'))
+        else:
+            match = re.search(r'filename="?([^";]+)', disposition, re.IGNORECASE)
+            if match:
+                filename = match.group(1).strip()
+        if not filename:
+            filename = urlsplit(item["url"]).path.rsplit("/", 1)[-1]
+        filename = safe_download_filename(filename, "qureo-lesson-file")
+
+        user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
+        os.makedirs(user_dir, mode=0o700, exist_ok=True)
+        suffix = os.path.splitext(filename)[1][:12]
+        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=suffix, dir=user_dir)
+        with os.fdopen(fd, "wb") as output:
+            output.write(body)
+
+        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من حجمه. جارٍ إرساله...", reply_markup=None)
+        with open(local_path, "rb") as document:
+            await query.message.reply_document(
+                document=document,
+                filename=filename,
+                caption=f"📚 ملف من QUREO\n{item.get('label', 'ملف درس')[:180]}",
+            )
+        await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
+    except Exception as exc:
+        logger.warning("Lesson file download failed: %s", type(exc).__name__)
+        await safe_edit(query, f"❌ فشل تنزيل الملف أو إرساله: {type(exc).__name__}.", reply_markup=session_menu_keyboard())
+    finally:
+        if response is not None:
+            try:
+                await response.dispose()
+            except Exception:
+                pass
+        if local_path and os.path.isfile(local_path):
+            try:
+                os.remove(local_path)
+            except OSError:
+                pass
+
+
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
         [
