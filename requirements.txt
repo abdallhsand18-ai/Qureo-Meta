@@ -1,3 +1,2 @@
-python-telegram-bot>=21,<23
-playwright==1.65.3
-pyvirtualdisplay
+python-telegram-bot==22.8
+playwright==1.66.0
