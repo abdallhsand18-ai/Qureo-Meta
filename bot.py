@@ -9,7 +9,7 @@ import html
 import arabic_reshaper
 from bidi.algorithm import get_display
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_RIGHT, TA_CENTER
+from reportlab.lib.enums import TA_RIGHT, TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import cm
@@ -998,7 +998,6 @@ async def send_session_file(query, user_id, file_index):
         if len(body) > MAX_DOWNLOAD_BYTES:
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
-
         prefix = body[:1024].lstrip().lower()
         if content_type in {"text/html", "application/xhtml+xml"} or prefix.startswith(
             (b"<!doctype html", b"<html", b"<?xml")
@@ -1096,7 +1095,7 @@ RESEARCH_PATHS = {
     "business": "📊 مسار الأعمال",
     "arts": "🎨 مسار الآداب والفنون",
 }
-RESEARCH_COMMON = ["اللغة العربية", "اللغة الأجنبية الأولى", "التاريخ المصري"]
+RESEARCH_COMMON = ["اللغة العربية", "اللغة الإنجليزية", "التاريخ المصري"]
 RESEARCH_SUBJECTS = {
     "med": ["الفيزياء", "الكيمياء", "الأحياء"],
     "engineering": ["الرياضيات", "الفيزياء", "البرمجة والذكاء الاصطناعي"],
@@ -1234,16 +1233,70 @@ def register_arabic_pdf_font():
     raise RuntimeError("لم يتم العثور على خط عربي صالح لإنشاء PDF. تحقق من تثبيت fonts-noto-core.")
 
 
+def is_english_research(data):
+    """Research language follows the selected subject, never the QUREO school type."""
+    subject = str(data.get("research_subject", "")).strip().lower()
+    return subject in {"اللغة الإنجليزية", "الإنجليزية", "english", "english language"}
+
+
 def call_gemini_research(data):
     if not GEMINI_API_KEY:
         raise RuntimeError("مفتاح GEMINI_API_KEY غير موجود في متغيرات بيئة الاستضافة.")
+    english = is_english_research(data)
     path_name = RESEARCH_PATHS.get(data.get("research_path"), "")
     subject = data.get("research_subject", "")
     question = data.get("research_question", "")
     names = data.get("team_names", [])
-    roles = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
-    team = "\n".join(f"- {name}: {roles[i % len(roles)]}" for i, name in enumerate(names))
-    prompt = f"""
+    if english:
+        path_translations = {
+            "med": "Medicine and Life Sciences",
+            "engineering": "Engineering and Computer Science",
+            "business": "Business",
+            "arts": "Arts and Humanities",
+        }
+        roles = [
+            "Source Researcher", "Data Analyst", "Survey Designer",
+            "Coordinator and Editor", "Research Assistant", "Scientific Reviewer",
+        ]
+        path_name = path_translations.get(data.get("research_path"), "Academic pathway")
+        subject = "English Language"
+        team = "\n".join(f"- {name}: {roles[i % len(roles)]}" for i, name in enumerate(names))
+        prompt = f"""
+You are an academic writing assistant preparing a responsible research-project draft for Egyptian secondary-school students.
+Write the complete research in clear, formal academic English. This is a draft for student review, not a guarantee of a grade.
+Academic pathway: {path_name}
+Subject: {subject}
+Main research question/title: {question}
+Team members and suggested roles:
+{team}
+
+Follow these eight sections in this exact order. Start each section heading with ##:
+1) Why the team chose the research question.
+2) Connection to the subject curriculum and learning outcomes.
+3) Distribution of sub-questions and research perspectives among team members.
+4) Research tools and applied methodology: document analysis, teacher interview, and field survey.
+5) Research introduction.
+6) Main research content: a separate connected section for each student, using the student's name, perspective, sub-question, and answer. End each student's section with a source record containing author, title, volume/part, and page numbers when verified.
+7) Conclusion: answer the main question and clearly separate theoretical findings from actual field findings.
+8) References and bibliography.
+
+Writing and evidence requirements:
+- Write approximately 2500–3200 words in English only.
+- Give every team member a distinct but connected perspective and sub-question.
+- Never invent references, authors, page numbers, interview answers, survey results, percentages, experiments, or statistics.
+- Where a verified citation is unavailable, write [Add a verified source and page number]. For field findings not yet collected, write [Complete after conducting the fieldwork].
+- Include five proposed teacher-interview questions and blank fields for date, teacher name, and consent.
+- Include five survey questions and an empty results table for counts and percentages. State: percentage = number of responses ÷ total responses × 100.
+- Include tables for team roles/sub-questions and references.
+- Do not claim that this template is officially approved by the Ministry. Tell students to verify the current requirements with their teacher and school.
+- For the programming pathway, include a practical website plan of 5–6 pages; do not claim that an unbuilt website is attached.
+- Add an AI-use disclosure explaining that Gemini assisted with the draft and that students are responsible for reviewing facts and sources.
+- Do not add notes before or after the research itself.
+"""
+    else:
+        roles = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
+        team = "\n".join(f"- {name}: {roles[i % len(roles)]}" for i, name in enumerate(names))
+        prompt = f"""
 أنت مساعد أكاديمي متخصص في إعداد مشروعات طلاب الصف الثاني الثانوي في مصر.
 اكتب مسودة بحث عربية علمية متوازنة ومنظمة وقابلة للمراجعة البشرية، وليست ضمانًا لدرجة دراسية.
 المسار: {path_name}
@@ -1308,8 +1361,87 @@ def call_gemini_research(data):
     return generated
 
 
+def register_latin_pdf_font():
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+    for font_path in candidates:
+        if os.path.isfile(font_path):
+            try:
+                pdfmetrics.registerFont(TTFont("QureoLatin", font_path))
+                return "QureoLatin"
+            except Exception:
+                continue
+    raise RuntimeError("لم يتم العثور على خط لاتيني صالح لإنشاء PDF.")
+
+
 def create_research_pdf(data, research_text):
-    font_name = register_arabic_pdf_font()
+    english = is_english_research(data)
+    font_name = register_latin_pdf_font() if english else register_arabic_pdf_font()
+    align = TA_LEFT if english else TA_RIGHT
+    shape = (lambda value: str(value or "")) if english else shape_arabic
+    if english:
+        path_labels = {
+            "med": "Medicine and Life Sciences",
+            "engineering": "Engineering and Computer Science",
+            "business": "Business",
+            "arts": "Arts and Humanities",
+        }
+        labels = {
+            "country": "Arab Republic of Egypt",
+            "ministry": "Ministry of Education and Technical Education",
+            "project": "Research Project — Second-Year Secondary",
+            "path": "Academic pathway",
+            "subject": "Subject",
+            "team": "Team members",
+            "roles": "Suggested team roles",
+            "student": "Student name",
+            "role": "Suggested role",
+            "teacher": "Supervising teacher: ........................................",
+            "date": "Submission date: March 2027",
+            "contents": "Table of Contents",
+            "disclosure_title": "Artificial Intelligence Use Disclosure",
+            "disclosure": (
+                "An AI tool was used to help organize ideas and prepare an initial draft. "
+                "Team members are responsible for reviewing the information, verifying sources "
+                "and data, editing the content to reflect their actual work, and following their "
+                "teacher's and school's instructions."
+            ),
+            "footer": "Qureo Meta | Page",
+        }
+        path_value = path_labels.get(data.get("research_path"), "Academic pathway")
+        team_separator = ", "
+        role_names = [
+            "Source Researcher", "Data Analyst", "Survey Designer",
+            "Coordinator and Editor", "Research Assistant", "Scientific Reviewer",
+        ]
+    else:
+        labels = {
+            "country": "جمهورية مصر العربية",
+            "ministry": "وزارة التربية والتعليم والتعليم الفني",
+            "project": "المشروع البحثي — الصف الثاني الثانوي",
+            "path": "المسار الدراسي",
+            "subject": "المادة",
+            "team": "الفريق",
+            "roles": "أسماء الفريق والأدوار المقترحة",
+            "student": "اسم الطالب",
+            "role": "الدور المقترح",
+            "teacher": "اسم المعلم المشرف: ........................................",
+            "date": "تاريخ التسليم: مارس 2027",
+            "contents": "فهرس المحتويات",
+            "disclosure_title": "إفصاح استخدام أدوات الذكاء الاصطناعي",
+            "disclosure": (
+                "استُخدمت أداة ذكاء اصطناعي للمساعدة في تنظيم الأفكار وصياغة مسودة أولية. "
+                "يتحمل أعضاء الفريق مسؤولية مراجعة المعلومات والتحقق من المصادر والبيانات، "
+                "وتعديل المحتوى بما يعكس عملهم الفعلي، والالتزام بتعليمات المعلم والمدرسة والوزارة."
+            ),
+            "footer": "Qureo Meta  |  صفحة",
+        }
+        path_value = RESEARCH_PATHS.get(data.get("research_path"), "")
+        team_separator = "، "
+        role_names = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
+
     output = tempfile.NamedTemporaryFile(prefix="qureo_research_", suffix=".pdf", delete=False)
     output_path = output.name
     output.close()
@@ -1318,43 +1450,40 @@ def create_research_pdf(data, research_text):
         output_path, pagesize=A4,
         rightMargin=2*cm, leftMargin=2*cm,
         topMargin=2.3*cm, bottomMargin=2.1*cm,
-        title=data.get("research_question", "المشروع البحثي"),
+        title=data.get("research_question", labels["project"]),
         author="Qureo Meta",
     )
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
-        "ArabicTitle", parent=styles["Title"], fontName=font_name,
+        "QureoTitle", parent=styles["Title"], fontName=font_name,
         fontSize=21, leading=31, alignment=TA_CENTER,
         textColor=colors.HexColor("#12345A"), spaceAfter=18,
     )
     heading_style = ParagraphStyle(
-        "ArabicHeading", parent=styles["Heading2"], fontName=font_name,
-        fontSize=16, leading=24, alignment=TA_RIGHT,
+        "QureoHeading", parent=styles["Heading2"], fontName=font_name,
+        fontSize=16, leading=24, alignment=align,
         textColor=colors.HexColor("#12345A"), spaceBefore=12, spaceAfter=8,
     )
     body_style = ParagraphStyle(
-        "ArabicBody", parent=styles["BodyText"], fontName=font_name,
-        fontSize=12, leading=20, alignment=TA_RIGHT,
+        "QureoBody", parent=styles["BodyText"], fontName=font_name,
+        fontSize=12, leading=20, alignment=align,
         textColor=colors.HexColor("#20242A"), spaceAfter=8,
     )
-    small_style = ParagraphStyle(
-        "ArabicSmall", parent=body_style, fontSize=10, leading=16,
-        textColor=colors.HexColor("#555555"),
-    )
-    story = []
-    story.append(Spacer(1, 2.0*cm))
-    story.append(Paragraph(shape_arabic("جمهورية مصر العربية"), body_style))
-    story.append(Paragraph(shape_arabic("وزارة التربية والتعليم والتعليم الفني"), body_style))
-    story.append(Spacer(1, 1.2*cm))
-    story.append(Paragraph(shape_arabic("المشروع البحثي — الصف الثاني الثانوي"), title_style))
-    story.append(Spacer(1, 0.5*cm))
-    story.append(Paragraph(shape_arabic(data.get("research_question", "")), title_style))
-    cover_rows = [
-        [Paragraph(shape_arabic("المسار الدراسي"), body_style), Paragraph(shape_arabic(RESEARCH_PATHS.get(data.get("research_path"), "")), body_style)],
-        [Paragraph(shape_arabic("المادة"), body_style), Paragraph(shape_arabic(data.get("research_subject", "")), body_style)],
-        [Paragraph(shape_arabic("الفريق"), body_style), Paragraph(shape_arabic("، ".join(data.get("team_names", []))), body_style)],
+    story = [
+        Spacer(1, 2.0*cm),
+        Paragraph(shape(labels["country"]), body_style),
+        Paragraph(shape(labels["ministry"]), body_style),
+        Spacer(1, 1.2*cm),
+        Paragraph(shape(labels["project"]), title_style),
+        Spacer(1, 0.5*cm),
+        Paragraph(html.escape(shape(data.get("research_question", ""))), title_style),
     ]
-    cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="RIGHT")
+    cover_rows = [
+        [Paragraph(shape(labels["path"]), body_style), Paragraph(shape(path_value), body_style)],
+        [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape(data.get("research_subject", "")), body_style)],
+        [Paragraph(shape(labels["team"]), body_style), Paragraph(shape(team_separator.join(data.get("team_names", []))), body_style)],
+    ]
+    cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="LEFT" if english else "RIGHT")
     cover_table.setStyle(TableStyle([
         ("GRID", (0,0), (-1,-1), 0.7, colors.HexColor("#456789")),
         ("BACKGROUND", (0,0), (0,-1), colors.HexColor("#E8EFF7")),
@@ -1364,51 +1493,52 @@ def create_research_pdf(data, research_text):
         ("TOPPADDING", (0,0), (-1,-1), 9),
         ("BOTTOMPADDING", (0,0), (-1,-1), 9),
     ]))
-    story.append(Spacer(1, 0.6*cm))
-    story.append(cover_table)
-    story.append(Spacer(1, 1.0*cm))
-    story.append(Paragraph(shape_arabic("أسماء الفريق والأدوار المقترحة"), heading_style))
-    role_names = ["باحث مصادر", "محلل بيانات", "مصمم استبيان", "منسق ومراجع", "باحث مساعد", "مراجع علمي"]
-    team_rows = [[Paragraph(shape_arabic("اسم الطالب"), body_style), Paragraph(shape_arabic("الدور المقترح"), body_style)]]
+    story.extend([
+        Spacer(1, 0.6*cm), cover_table, Spacer(1, 1.0*cm),
+        Paragraph(shape(labels["roles"]), heading_style),
+    ])
+    team_rows = [[Paragraph(shape(labels["student"]), body_style), Paragraph(shape(labels["role"]), body_style)]]
     for i, name in enumerate(data.get("team_names", [])):
-        team_rows.append([Paragraph(shape_arabic(name), body_style), Paragraph(shape_arabic(role_names[i % len(role_names)]), body_style)])
-    team_table = Table(team_rows, colWidths=[7.5*cm, 7.5*cm], hAlign="RIGHT")
+        team_rows.append([
+            Paragraph(html.escape(shape(name)), body_style),
+            Paragraph(shape(role_names[i % len(role_names)]), body_style),
+        ])
+    team_table = Table(team_rows, colWidths=[7.5*cm, 7.5*cm], hAlign="LEFT" if english else "RIGHT")
     team_table.setStyle(TableStyle([
         ("GRID", (0,0), (-1,-1), 0.6, colors.HexColor("#7890A8")),
         ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#E8EFF7")),
         ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("LEFTPADDING", (0,0), (-1,-1), 8),
         ("RIGHTPADDING", (0,0), (-1,-1), 8),
     ]))
-    story.append(team_table)
-    story.append(Spacer(1, 1.0*cm))
-    story.append(Paragraph(shape_arabic("اسم المعلم المشرف: ........................................"), body_style))
-    story.append(Paragraph(shape_arabic("تاريخ التسليم: مارس 2027"), body_style))
-    story.append(PageBreak())
+    story.extend([
+        team_table, Spacer(1, 1.0*cm),
+        Paragraph(shape(labels["teacher"]), body_style),
+        Paragraph(shape(labels["date"]), body_style),
+        PageBreak(),
+    ])
 
     lines = [line.strip() for line in research_text.splitlines() if line.strip()]
     headings = [line.lstrip("# ").strip() for line in lines if line.startswith("#")]
-    story.append(Paragraph(shape_arabic("فهرس المحتويات"), title_style))
+    story.append(Paragraph(shape(labels["contents"]), title_style))
     for index, heading in enumerate(headings, 1):
-        story.append(Paragraph(shape_arabic(f"{index}. {heading}"), body_style))
+        story.append(Paragraph(html.escape(shape(f"{index}. {heading}")), body_style))
     story.append(PageBreak())
 
     for line in lines:
         clean = line.strip()
         if clean.startswith("#"):
             heading = clean.lstrip("# ").strip()
-            story.append(Paragraph(shape_arabic(heading), heading_style))
+            story.append(Paragraph(html.escape(shape(heading)), heading_style))
         else:
-            safe = html.escape(shape_arabic(clean)).replace("\n", "<br/>")
+            safe = html.escape(shape(clean)).replace("\n", "<br/>")
             story.append(Paragraph(safe, body_style))
 
-    story.append(PageBreak())
-    story.append(Paragraph(shape_arabic("إفصاح استخدام أدوات الذكاء الاصطناعي"), title_style))
-    disclosure = (
-        "استُخدمت أداة ذكاء اصطناعي للمساعدة في تنظيم الأفكار وصياغة مسودة أولية. "
-        "يتحمل أعضاء الفريق مسؤولية مراجعة المعلومات والتحقق من المصادر والبيانات، "
-        "وتعديل المحتوى بما يعكس عملهم الفعلي، والالتزام بتعليمات المعلم والمدرسة والوزارة."
-    )
-    story.append(Paragraph(shape_arabic(disclosure), body_style))
+    story.extend([
+        PageBreak(),
+        Paragraph(shape(labels["disclosure_title"]), title_style),
+        Paragraph(shape(labels["disclosure"]), body_style),
+    ])
 
     def decorate(canvas, document):
         canvas.saveState()
@@ -1417,12 +1547,15 @@ def create_research_pdf(data, research_text):
         canvas.rect(0.8*cm, 0.8*cm, page_w-1.6*cm, page_h-1.6*cm)
         canvas.setFont(font_name, 9)
         canvas.setFillColor(colors.HexColor("#53677D"))
-        canvas.drawRightString(page_w-2*cm, 1.25*cm, shape_arabic(f"Qureo Meta  |  صفحة {document.page}"))
+        footer = f"{labels['footer']} {document.page}"
+        if english:
+            canvas.drawString(2*cm, 1.25*cm, footer)
+        else:
+            canvas.drawRightString(page_w-2*cm, 1.25*cm, shape(footer))
         canvas.restoreState()
 
     doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
     return output_path
-
 
 async def generate_and_send_research(query, update, context):
     user_id = update.effective_user.id
@@ -1436,7 +1569,7 @@ async def generate_and_send_research(query, update, context):
         await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
         research_text = await asyncio.to_thread(call_gemini_research, data)
         pdf_path = await asyncio.to_thread(create_research_pdf, data, research_text)
-        filename = f"بحث_{data.get('research_subject','مشروع')}.pdf"
+        filename = (f"Research_{data.get('research_subject', 'Project')}.pdf" if is_english_research(data) else f"بحث_{data.get('research_subject', 'مشروع')}.pdf")
         with open(pdf_path, "rb") as document:
             await context.bot.send_document(
                 chat_id=user_id,
@@ -1997,7 +2130,6 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             return
         context.user_data["admin_action"] = "add_admin"
         await safe_edit(query, "أرسل Telegram ID للمشرف الجديد بالأرقام فقط. للإلغاء: /cancel")
-
     elif data.startswith("admin_deladmin:"):
         if not is_owner(update):
             await safe_edit(query, "⛔ غير مصرح.")
