@@ -283,6 +283,12 @@ async def notify_admin_diagnostic(bot, stage: str, error, status=None,
     """Send a rate-limited Arabic incident report to the owner."""
     title, cause, solution = diagnose_failure(error, stage, status)
     raw = redact_diagnostic_text(str(error) or type(error).__name__)
+    try:
+        with db_connect() as connection:
+            connection.execute("INSERT INTO admin_errors(created_at,stage,title,details,state) VALUES(?,?,?,?, 'new')",
+                (datetime.now(timezone.utc).isoformat(), stage[:180], title[:180], raw[:3000]))
+    except Exception:
+        logger.exception("Could not persist admin error report")
     key = category_key or f"{title}:{stage}:{raw[:100]}"
     now = datetime.now(timezone.utc).timestamp()
     if now - _ERROR_NOTIFY_LAST.get(key, 0) < ERROR_NOTIFY_INTERVAL:
@@ -1099,6 +1105,29 @@ RESEARCH_SUBJECTS = {
 }
 RESEARCH_TEAM_SIZES = (1, 3, 4, 5, 6)
 
+FEATURE_LABELS = {
+    "research": "📄 إنشاء الأبحاث",
+    "qureo": "🌐 خدمات QUREO",
+    "school_ar": "🇪🇬 المدارس الحكومية العربي",
+    "school_en": "🌍 مدارس اللغات",
+}
+
+
+def feature_enabled(feature):
+    return get_setting(f"feature_{feature}", "1") == "1"
+
+
+def feature_for_callback(data):
+    if data.startswith("research_"): return "research"
+    if data == "school_ar": return "school_ar"
+    if data == "school_en": return "school_en"
+    if data.startswith(("grade_", "course_", "begin_login", "scan_files", "download_file:", "session_", "back_", "cancel_login", "close_session")): return "qureo"
+    return None
+
+
+def feature_maintenance_text(feature):
+    return f"🛠️ {FEATURE_LABELS.get(feature, 'الخدمة')} متوقفة مؤقتًا للصيانة.\nنعتذر عن الإزعاج، حاول مرة أخرى لاحقًا."
+
 
 def research_path_keyboard():
     rows = [[InlineKeyboardButton(label, callback_data=f"research_path:{key}")]
@@ -1211,16 +1240,26 @@ def call_gemini_research(data):
 أعضاء الفريق وتوزيع أدوار مقترح:
 {team}
 
-متطلبات الإخراج:
-- اكتب بالعربية الفصحى الواضحة، من 2200 إلى 2800 كلمة تقريبًا.
-- لا تخترع أرقامًا أو نتائج تجارب أو استبيانات أو اقتباسات أو مراجع.
-- إذا لم تتوفر بيانات ميدانية، اذكر بوضوح أن النتائج تحليل نظري ولا تدّع إجراء استبيان.
-- استخدم عناوين أقسام واضحة تبدأ كل واحدة بسطر مستقل مسبوق بعلامة ##.
-- الهيكل: عنوان البحث، ملخص، مقدمة، مشكلة البحث وأسئلته، الأهداف والأهمية، المنهجية وحدود البحث، محاور البحث، تحليل ومناقشة، النتائج، التوصيات، الخاتمة، المراجع المقترحة.
-- وزّع المحاور والأدوار على أسماء الفريق المذكورة دون ادعاء أن الطلاب نفذوا أعمالًا لم ينفذوها.
-- اجعل المراجع حقيقية ومعروفة فقط إن كنت واثقًا منها؛ وإلا اكتب "مصادر يلزم على الفريق التحقق منها" ولا تنسب بيانات غير مؤكدة.
-- أضف في النهاية فقرة تؤكد ضرورة مراجعة المعلم والتحقق من متطلبات الوزارة والمدرسة قبل التسليم.
-- لا تكتب تنسيق Markdown معقدًا أو جداول عريضة. لا تضع ملاحظات خارج البحث.
+متطلبات الإخراج — التزم بالترتيب:
+- اكتب بالعربية الفصحى من 2500 إلى 3200 كلمة تقريبًا.
+- استخدم الأقسام الثمانية التالية حرفيًا وبالترتيب، وكل عنوان يبدأ بـ ##:
+1) سبب اختيار المجموعة للسؤال البحثي.
+2) صلة المشروع بالمقرر ونواتج التعلم.
+3) توزيع الأسئلة الفرعية وزوايا البحث على أعضاء الفريق.
+4) أدوات البحث والمنهجية التطبيقية: تحليل الوثائق، مقابلة المعلم، استبيان ميداني.
+5) مقدمة البحث.
+6) المادة العلمية: محور مستقل لكل طالب باسمه وزاويته وسؤاله الفرعي وإجابته، وينتهي بتوثيق المؤلف والعنوان والجزء والصفحات.
+7) الخاتمة: إجابة السؤال الرئيسي مع فصل النتائج النظرية عن الميدانية الفعلية.
+8) قائمة المصادر والمراجع.
+- أنشئ لكل عضو زاوية وسؤالًا فرعيًا مختلفًا ومترابطًا مع السؤال الرئيسي.
+- ممنوع اختلاق المراجع أو أرقام الصفحات أو المقابلات أو نتائج الاستبيان أو النسب أو التجارب. ضع [يُستكمل بمرجع موثوق ورقم الصفحة] عند غياب التوثيق، و[تُملأ بعد التطبيق] للنتائج الميدانية غير المتاحة.
+- قدم 5 أسئلة مقابلة مقترحة للمعلم وخانات التاريخ والاسم والموافقة.
+- قدم 5 أسئلة استبيان وجدولًا فارغًا للعدد والنسبة، مع معادلة النسبة = عدد الإجابات ÷ إجمالي الإجابات × 100.
+- أدرج جدول توزيع الطلاب والأدوار والأسئلة الفرعية وجدول المراجع.
+- لا تدّع اعتماد الوزارة لهذا القالب؛ اطلب مراجعة المعلم والمدرسة للتعليمات الرسمية.
+- في مسار البرمجة، أدرج مخطط موقع تطبيقي من 5-6 صفحات دون الادعاء بإرفاق موقع غير منشأ.
+- أضف إفصاحًا عن استخدام Gemini وأن الفريق مسؤول عن المراجعة والتحقق.
+- لا تكتب ملاحظات خارج البحث.
 """
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -1378,7 +1417,7 @@ async def generate_and_send_research(query, update, context):
     data = dict(context.user_data)
     status = await context.bot.send_message(
         chat_id=user_id,
-        text="⏳ جاري إعداد البحث باستخدام Gemini ثم تنسيقه في PDF عربي. قد يستغرق ذلك دقيقة أو أكثر.",
+        text="⏳ بدأ إعداد مشروعك البحثي. سنرسل ملف PDF فور اكتماله، وقد يستغرق ذلك بضع دقائق.",
     )
     pdf_path = None
     try:
@@ -1399,11 +1438,9 @@ async def generate_and_send_research(query, update, context):
             context.user_data.pop(key, None)
     except Exception as exc:
         logger.exception("Research PDF generation failed")
-        await status.edit_text(
-            "❌ لم نتمكن من إنشاء البحث هذه المرة.\n\n"
-            + str(exc)[:2500]
-            + "\n\nتحقق من صلاحية GEMINI_API_KEY وحدود الاستخدام، ثم حاول مرة أخرى."
-        )
+        await notify_admin_diagnostic(context.bot, "إنشاء ملف البحث PDF", exc,
+            state="فشل إنشاء الملف؛ تم حفظ الخطأ وإبلاغ الإدارة")
+        await status.edit_text("⚠️ تعذر إكمال الملف حاليًا. تم إرسال تقرير تلقائي للإدارة. بياناتك محفوظة؛ حاول لاحقًا.")
         audit("research_pdf_failed", f"user_id={user_id}; error={type(exc).__name__}", user_id)
     finally:
         if pdf_path and os.path.exists(pdf_path):
@@ -1451,6 +1488,11 @@ def db_connect():
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
         phone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL, reviewed_by INTEGER, reviewed_at TEXT
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS admin_errors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+        stage TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'new'
     )""")
     connection.commit()
     try:
@@ -1561,6 +1603,11 @@ def admin_keyboard():
             InlineKeyboardButton("🧾 سجل العمليات", callback_data="admin_logs"),
         ],
         [
+            InlineKeyboardButton("📄 طلبات الأبحاث", callback_data="admin_research_requests:0"),
+            InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0"),
+        ],
+        [InlineKeyboardButton("🎛️ تحكم الخدمات والصيانة", callback_data="admin_features")],
+        [
             InlineKeyboardButton("📣 بث رسالة", callback_data="admin_broadcast"),
             InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
         ],
@@ -1659,11 +1706,72 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             audit("research_request_" + new_status, f"request_id={request_id}; user_id={student_id}", update.effective_user.id)
         except Exception as exc:
             logger.exception("Research request review failed")
-            await safe_edit(query, f"تعذر معالجة الطلب: {type(exc).__name__}")
+            await notify_admin_diagnostic(context.bot, "مراجعة طلب بحث", exc,
+                state="تعذر تنفيذ قبول/رفض الطلب")
+            await safe_edit(query, "تعذر تنفيذ العملية حاليًا. تم إرسال تقرير إلى الإدارة.")
         return
 
     if data == "admin_home":
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
+
+    elif data == "admin_features":
+        rows = [[InlineKeyboardButton(f"{'🟢 يعمل' if feature_enabled(k) else '🔴 صيانة'} · {v}", callback_data=f"admin_feature_toggle:{k}")] for k, v in FEATURE_LABELS.items()]
+        rows += [[InlineKeyboardButton("↩️ مركز الإدارة", callback_data="admin_home")]]
+        await safe_edit(query, "🎛️ تحكم الخدمات\nاضغط على الخدمة لتبديل التشغيل والصيانة. المستخدم سيشاهد رسالة صيانة عند إيقافها.", reply_markup=InlineKeyboardMarkup(rows))
+
+    elif data.startswith("admin_feature_toggle:"):
+        feature = data.split(":", 1)[1]
+        if feature not in FEATURE_LABELS:
+            await safe_edit(query, "الخدمة غير معروفة.", reply_markup=admin_keyboard())
+            return
+        enabled = not feature_enabled(feature)
+        set_setting(f"feature_{feature}", "1" if enabled else "0")
+        audit("feature_toggle", f"{feature}={'enabled' if enabled else 'maintenance'}", update.effective_user.id)
+        rows = [[InlineKeyboardButton(f"{'🟢 يعمل' if feature_enabled(k) else '🔴 صيانة'} · {v}", callback_data=f"admin_feature_toggle:{k}")] for k, v in FEATURE_LABELS.items()]
+        rows.append([InlineKeyboardButton("↩️ مركز الإدارة", callback_data="admin_home")])
+        await safe_edit(query, f"تم {'تشغيل' if enabled else 'إيقاف'} {FEATURE_LABELS[feature]}.", reply_markup=InlineKeyboardMarkup(rows))
+
+    elif data.startswith("admin_research_requests:"):
+        page = max(0, int(data.split(":", 1)[1]))
+        with db_connect() as connection:
+            rows = connection.execute("SELECT r.id,r.user_id,r.phone,r.status,r.created_at,COALESCE(u.first_name,''),COALESCE(u.username,'') FROM research_requests r LEFT JOIN users u ON u.user_id=r.user_id ORDER BY r.id DESC LIMIT 6 OFFSET ?", (page*6,)).fetchall()
+            total = connection.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0]
+        lines = [f"📄 طلبات الأبحاث | الإجمالي: {total}", ""]
+        buttons = []
+        for rid, uid, phone, status, created, first_name, username in rows:
+            status_ar = {"pending":"⏳ قيد المراجعة","approved":"✅ مقبول","rejected":"❌ مرفوض"}.get(status,status)
+            display_name = first_name or (f"@{username}" if username else "اسم غير متاح")
+            lines.append(f"#{rid} {status_ar}\n👤 {display_name}\n🆔 {uid} | 📱 {phone}\n🕒 {created[:16]}")
+            if status == "pending":
+                buttons.append([InlineKeyboardButton(f"✅ قبول #{rid}", callback_data=f"admin_research_accept:{rid}"), InlineKeyboardButton(f"❌ رفض #{rid}", callback_data=f"admin_research_reject:{rid}")])
+        nav=[]
+        if page>0: nav.append(InlineKeyboardButton("⬅️ السابق",callback_data=f"admin_research_requests:{page-1}"))
+        if (page+1)*6<total: nav.append(InlineKeyboardButton("التالي ➡️",callback_data=f"admin_research_requests:{page+1}"))
+        if nav: buttons.append(nav)
+        buttons.append([InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")])
+        await safe_edit(query, "\n".join(lines) if rows else "لا توجد طلبات بحث.", reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data.startswith("admin_errors:"):
+        page = max(0, int(data.split(":", 1)[1]))
+        with db_connect() as connection:
+            rows = connection.execute("SELECT id,created_at,stage,title,details,state FROM admin_errors ORDER BY id DESC LIMIT 4 OFFSET ?", (page*4,)).fetchall()
+            total = connection.execute("SELECT COUNT(*) FROM admin_errors").fetchone()[0]
+        lines=[f"🚨 سجل الأخطاء | الإجمالي: {total}",""]
+        buttons=[]
+        for eid,stamp,stage,title,details,state in rows:
+            lines.append(f"#{eid} | {stamp[:19]}\n📍 {stage}\n⚠️ {title}\n🧾 {details[:160]}\n")
+            buttons.append([InlineKeyboardButton(f"📌 تم الاطلاع #{eid}",callback_data=f"admin_error_seen:{eid}")])
+        nav=[]
+        if page>0: nav.append(InlineKeyboardButton("⬅️ السابق",callback_data=f"admin_errors:{page-1}"))
+        if (page+1)*4<total: nav.append(InlineKeyboardButton("التالي ➡️",callback_data=f"admin_errors:{page+1}"))
+        if nav: buttons.append(nav)
+        buttons.append([InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")])
+        await safe_edit(query, "\n".join(lines) if rows else "✅ لا توجد أخطاء مسجلة.", reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data.startswith("admin_error_seen:"):
+        eid=int(data.split(":",1)[1])
+        with db_connect() as connection: connection.execute("UPDATE admin_errors SET state='seen' WHERE id=?",(eid,))
+        await safe_edit(query,"تم تحديد الخطأ كمُطّلع عليه.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚨 الأخطاء",callback_data="admin_errors:0")],[InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")]]))
 
     elif data == "admin_stats":
         try:
@@ -2127,8 +2235,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data or ""
 
     if not data.startswith("admin_") and is_banned(update.effective_user.id if update.effective_user else None):
+        await safe_edit(query, "🚫 تم إيقاف استخدامك لهذا البوت.")
         return
     if not data.startswith("admin_") and get_setting("maintenance", "0") == "1" and not is_admin(update):
+        await safe_edit(query, "🛠️ البوت في صيانة عامة حاليًا. حاول مرة أخرى لاحقًا.")
         return
 
     if data.startswith("admin_"):
@@ -2138,12 +2248,23 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_private(update):
         await safe_edit(query, "🔒 استخدم البوت في محادثة خاصة.")
         return
+    feature = feature_for_callback(data)
+    if feature and not feature_enabled(feature) and not is_admin(update):
+        await safe_edit(query, feature_maintenance_text(feature))
+        return
 
     if data == "research_start":
         context.user_data.clear()
         context.user_data["research_step"] = "phone"
-        await safe_edit(query, "📄 طلب إنشاء بحث تانية بكالوريا\n\nأرسل رقم واتساب فعالًا للتواصل معك، مع مفتاح الدولة مثل +20.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")]]))
+        await replace_query_with_photo(
+            query, "brand_sheet.jpg",
+            "📄 *مشروع تانية بكالوريا*\n\n"
+            "ابدأ طلبك، وبعد موافقة الإدارة ستختار المسار والمادة وتضيف فريقك. "
+            "سيصلك ملف PDF قابل للحفظ والمراجعة.\n\n"
+            "📱 أرسل رقم واتساب فعالًا مع مفتاح الدولة مثل +20.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء العملية", callback_data="research_cancel")]]),
+            parse_mode="Markdown",
+        )
         return
 
     if data == "research_cancel":
@@ -2232,7 +2353,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_edit(query, "بعض البيانات ناقصة. راجع بيانات المشروع من البداية.", reply_markup=research_path_keyboard())
             return
         if not GEMINI_API_KEY:
-            await safe_edit(query, "⚠️ مفتاح Gemini غير موجود في الاستضافة. أضف GEMINI_API_KEY إلى Environment Variables ثم أعد النشر.")
+            await notify_admin_diagnostic(
+                context.bot, "إعداد Gemini", RuntimeError("GEMINI_API_KEY is not configured"),
+                state="ميزة إنشاء البحث متوقفة بسبب إعداد ناقص",
+                category_key="gemini-key-missing",
+            )
+            await safe_edit(query, "⚠️ خدمة إنشاء الملف غير متاحة حاليًا. تم تنبيه الإدارة تلقائيًا.")
             return
         await safe_edit(query, "🚀 تم تأكيد البيانات. بدأ إنشاء البحث وملف PDF...")
         await generate_and_send_research(query, update, context)
@@ -2357,8 +2483,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
             await safe_edit(query, f"╔══ 🗂️ مستودع ملفات الدرس ══╗\n\nالملفات المكتشفة: {len(items)}\nاختر ملفًا للتحقق منه وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
         except Exception as exc:
-            logger.warning("Could not scan lesson links: %s", type(exc).__name__)
-            await safe_edit(query, "تعذر فحص ملفات الصفحة الحالية. حاول مرة أخرى.", reply_markup=session_menu_keyboard())
+            logger.exception("Could not scan lesson links")
+            await notify_admin_diagnostic(context.bot, "فحص ملفات الدرس", exc,
+                state="تعذر فحص موارد صفحة الدرس")
+            await safe_edit(query, "تعذر فحص الصفحة حاليًا. تم إرسال تقرير للإدارة، حاول لاحقًا.", reply_markup=session_menu_keyboard())
         return
 
     if data.startswith("download_file:"):
@@ -2435,7 +2563,13 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await message.reply_text("🚫 تم إيقاف استخدامك لهذا البوت.")
         return
     if get_setting("maintenance", "0") == "1" and not is_admin(update):
-        await message.reply_text("🛠 البوت في وضع الصيانة حاليًا.")
+        await message.reply_text("🛠️ البوت في صيانة عامة حاليًا. حاول لاحقًا.")
+        return
+    if context.user_data.get("research_step") and not feature_enabled("research") and not is_admin(update):
+        await message.reply_text(feature_maintenance_text("research"))
+        return
+    if context.user_data.get("credential_step") and not feature_enabled("qureo") and not is_admin(update):
+        await message.reply_text(feature_maintenance_text("qureo"))
         return
 
     research_step = context.user_data.get("research_step")
@@ -2564,10 +2698,8 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     category_key=f"qureo-result:{str(result.get('reason', ''))[:120]}",
                 )
                 await status_message.edit_text(
-                    "⚠️ لم أتمكن من تأكيد تسجيل الدخول.\n\n"
-                    f"السبب: {str(result.get('reason', 'سبب غير محدد'))[:2800]}\n\n"
-                    "تأكد من البيانات، وإذا ظهرت حماية تحقق أو CAPTCHA "
-                    "أكملها يدويًا على المنصة؛ البوت لا يتجاوز أنظمة الحماية.",
+                    "⚠️ لم نتمكن من إكمال تسجيل الدخول حاليًا. راجع بيانات الدخول وحاول مرة أخرى. "
+                    "إذا ظهرت خطوة تحقق، أكملها يدويًا على المنصة.",
                     reply_markup=main_menu_keyboard(),
                 )
         except Exception as exc:
@@ -2581,7 +2713,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 extra=detail,
             )
             await status_message.edit_text(
-                "❌ فشلت عملية فتح QUREO.\n\n" + detail[:3300],
+                "⚠️ حدثت مشكلة أثناء فتح QUREO. تم إرسال تقرير تلقائي إلى الإدارة. حاول مرة أخرى لاحقًا.",
                 reply_markup=main_menu_keyboard(),
             )
         finally:
