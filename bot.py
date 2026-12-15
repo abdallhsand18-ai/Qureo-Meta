@@ -2491,6 +2491,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "subscription_status":
+        if not await is_channel_subscribed(context.bot, update.effective_user.id):
+            await safe_edit(
+                query,
+                "⚠️ اشتراكك غير ظاهر حاليًا. اشترك في القناة ثم أعد التحقق.",
+                reply_markup=subscription_keyboard(),
+            )
+            return
         await safe_edit(
             query,
             "✅ اشتراكك في قناة Qureo4 مؤكد، ويمكنك استخدام خدمات البوت.",
