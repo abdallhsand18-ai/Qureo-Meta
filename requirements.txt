@@ -1,4 +1,3 @@
 python-telegram-bot>=21,<23
 playwright==1.65.3
 pyvirtualdisplay
-hyperbrowser>=0.1.0
