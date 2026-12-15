@@ -2737,7 +2737,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🕷️ *QUREO META · SYSTEM ONLINE*\n\n◈ اختر مسار المدرسة أو خدمة البحث:",
             reply_markup=InlineKeyboardMarkup(
                 [list(row) for row in home_keyboard().inline_keyboard]
-                + [[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+                + ([[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+                   if feature_enabled("research") else [])
             ),
             parse_mode="Markdown",
         )
@@ -2749,10 +2750,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("course", None)
         await safe_edit(query, 
             "اختر نوع المدرسة:",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🏫 حكومي عربي", callback_data="school_ar"),
-                InlineKeyboardButton("🌍 لغات", callback_data="school_en"),
-            ]]),
+            reply_markup=home_keyboard(),
         )
         return
 
@@ -2934,11 +2932,11 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if get_setting("maintenance", "0") == "1" and not is_admin(update):
         await message.reply_text("🛠️ البوت في صيانة عامة حاليًا. حاول لاحقًا.")
         return
-    if context.user_data.get("research_step") and not feature_enabled("research") and not is_admin(update):
-        await message.reply_text(feature_maintenance_text("research"))
+    if context.user_data.get("research_step") and not feature_enabled("research"):
+        await message.reply_text(feature_maintenance_text(("research",)))
         return
-    if context.user_data.get("credential_step") and not feature_enabled("qureo") and not is_admin(update):
-        await message.reply_text(feature_maintenance_text("qureo"))
+    if context.user_data.get("credential_step") and not feature_enabled("qureo"):
+        await message.reply_text(feature_maintenance_text(("qureo",)))
         return
 
     research_step = context.user_data.get("research_step")
