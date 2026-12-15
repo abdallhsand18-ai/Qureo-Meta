@@ -1197,6 +1197,11 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             title = (await probe_page.title())[:120]
             body = (await probe_page.locator("body").inner_text())[:400]
             extra = await format_page_diagnostics(probe_page, diagnostics)
+            # Compare Chrome's script responses with direct Python HTTP requests
+            # from the same EthioDeploy container. Only valid JS responses can
+            # ever be considered for a future local asset cache; HTML fallbacks
+            # are reported and never saved/executed as JavaScript.
+            origin_diagnostic = await diagnose_origin_from_python()
             text = (
                 f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
                 f"HTTP: {status}\n"
@@ -1208,6 +1213,8 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 + "\n".join(direct_asset_checks[:2])[:850] + "\n"
                 + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
                 f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n"
+                + "\\nفحص تحميل الملفات بطلب HTTP مباشر من نفس الاستضافة:\\n"
+                + origin_diagnostic[:1250] + "\\n"
                 + ("✅ الصفحة وملفات JavaScript لم يظهر بها خطأ MIME واضح."
                    if isinstance(status, int) and status < 400 and asset_state.get("assetsReady", False)
                    else "⚠️ راجع تفاصيل MIME وأخطاء Console؛ HTTP 200 وحده لا يثبت تحميل JavaScript.")
