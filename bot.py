@@ -995,7 +995,7 @@ async def send_session_file(query, user_id, file_index):
 
         disposition = headers_out.get("content-disposition", "")
         filename = None
-        match = re.search(r"filename\\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+        match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
         if match:
             filename = unquote(match.group(1).strip().strip('"'))
         else:
@@ -1009,12 +1009,12 @@ async def send_session_file(query, user_id, file_index):
 
         signatures = {
             ".pdf": body.startswith(b"%PDF-"),
-            ".zip": body.startswith(b"PK\\x03\\x04") or body.startswith(b"PK\\x05\\x06"),
+            ".zip": body.startswith(b"PK\x03\x04") or body.startswith(b"PK\x05\x06"),
             ".docx": body.startswith(b"PK"),
             ".pptx": body.startswith(b"PK"),
             ".xlsx": body.startswith(b"PK"),
-            ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
-            ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
+            ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+            ".jpg": body.startswith(b"\xff\xd8\xff"),
             ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
             ".gif": body.startswith((b"GIF87a", b"GIF89a")),
         }
