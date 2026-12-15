@@ -1736,7 +1736,7 @@ async def generate_and_send_research(query, update, context):
         )
         await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
         filename = (
-            "Research_English_Language.pdf" if is_english_research(data) else f"Research_{data.get('research_subject', 'Project')}.pdf"
+            "Research_English_Language.pdf"
             if is_english_research(data)
             else f"بحث_{data.get('research_subject', 'مشروع')}.pdf"
         )
