@@ -1903,7 +1903,12 @@ async def login_to_qureo(
                 # This is diagnostic only: no proxy, header spoofing, or bypass.
                 python_origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
                 await context.close()
-                await browser.close()
+                if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
+            await browser.close()
                 await playwright.stop()
                 return {
                     "ok": False,
@@ -1942,6 +1947,11 @@ async def login_to_qureo(
             except Exception:
                 body_excerpt = "لا يوجد نص ظاهر"
             await context.close()
+            if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
             await browser.close()
             await playwright.stop()
             return {
@@ -2069,6 +2079,11 @@ async def login_to_qureo(
                 f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
             )
             await context.close()
+            if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
             await browser.close()
             await playwright.stop()
             return {
@@ -2111,12 +2126,22 @@ async def login_to_qureo(
         ]
         if any(word in body_text for word in failure_words):
             await context.close()
+            if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
             await browser.close()
             await playwright.stop()
             return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
 
         if login_form_visible or "login" in current_url:
             await context.close()
+            if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
             await browser.close()
             await playwright.stop()
             return {
@@ -2164,7 +2189,12 @@ async def login_to_qureo(
                 pass
         if browser:
             try:
-                await browser.close()
+                if hyperbrowser_client and hyperbrowser_session_id:
+                try:
+                    await asyncio.to_thread(hyperbrowser_client.sessions.stop, hyperbrowser_session_id)
+                except Exception as stop_error:
+                    logger.warning("Could not stop Hyperbrowser session: %s", type(stop_error).__name__)
+            await browser.close()
             except Exception:
                 pass
         try:
