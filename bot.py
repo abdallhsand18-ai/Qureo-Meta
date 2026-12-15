@@ -11,6 +11,8 @@ import re
 import sqlite3
 import zipfile
 import shutil
+import tempfile
+from urllib.parse import unquote, urlsplit
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 from contextlib import contextmanager
@@ -135,15 +137,18 @@ def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
 async def start_managed_browser(playwright, viewport, mobile=False):
-    """Launch a local headless Chromium browser on the hosting server."""
-    browser = await playwright.chromium.launch(
-        headless=True,
-        args=[
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-        ],
-    )
+    """Prefer branded stable Google Chrome; fall back to Playwright Chromium."""
+    launch_args = {
+        "headless": True,
+        "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    }
+    try:
+        browser = await playwright.chromium.launch(channel="chrome", **launch_args)
+        browser_name = f"Google Chrome {browser.version}"
+    except Exception as chrome_error:
+        logger.warning("Google Chrome launch failed; using bundled Chromium: %s", type(chrome_error).__name__)
+        browser = await playwright.chromium.launch(**launch_args)
+        browser_name = f"Chromium {browser.version} (fallback)"
     try:
         context_options = {
             "viewport": viewport,
@@ -157,8 +162,8 @@ async def start_managed_browser(playwright, viewport, mobile=False):
             context_options["has_touch"] = True
         context = await browser.new_context(**context_options)
         context.set_default_timeout(20000)
-        logger.info("Local Chromium browser started")
-        return browser, context, "Google Chrome (Chromium محلي)"
+        logger.info("Browser started: %s", browser_name)
+        return browser, context, browser_name
     except Exception:
         await browser.close()
         raise
