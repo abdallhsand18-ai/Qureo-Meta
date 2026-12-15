@@ -610,6 +610,7 @@ async def format_page_diagnostics(page, diagnostics):
         ("تفاصيل التوجيه وترويسات الخادم/الكاش (بدون بيانات دخول)", "asset_response_details"),
         ("استجابات ملفات JavaScript من المتصفح", "script_responses"),
         ("فحص محتوى ملفات JavaScript التي استلمها المتصفح", "script_body_checks"),
+        ("مقارنة طلب الملفات عبر جلسة Browserbase وملفات الارتباط", "browser_context_asset_checks"),
         ("طلبات فاشلة", "failed_requests"),
         ("استجابات موارد الصفحة", "document_responses"),
         ("HTTP errors", "http_errors"),
@@ -818,6 +819,66 @@ async def probe_javascript_assets(page, browser_context=None, diagnostics=None, 
     if responses:
         return ["استلم المتصفح ردود ملفات JS، وجارٍ انتظار قراءة محتواها."] + responses[:max(0, limit - 1)]
     return ["لم يسجل المتصفح أي استجابة لملف JavaScript خارجي."]
+
+
+async def probe_assets_with_browser_context(browser_context, diagnostics, limit=4):
+    """Fetch the exact QUREO JS URLs through Playwright's context-bound API client.
+
+    The request context shares the browser context's cookies. It is a diagnostic
+    comparison only: responses stay in memory and are never rewritten or executed.
+    """
+    from urllib.parse import urlsplit
+
+    host = "me-portal.qureo.education"
+    urls = []
+    for raw_url in diagnostics.get("script_asset_urls", []):
+        try:
+            parsed = urlsplit(str(raw_url))
+            if (parsed.scheme == "https" and parsed.hostname == host
+                    and parsed.path.startswith("/assets/")):
+                clean = f"https://{host}{parsed.path}"
+                if clean not in urls:
+                    urls.append(clean)
+        except Exception:
+            continue
+
+    if not urls:
+        return ["لم تتوفر عناوين ملفات JS من طلبات Chrome لإجراء مقارنة جلسة المتصفح."]
+
+    results = []
+    request_context = browser_context.request
+    for url in urls[:limit]:
+        try:
+            response = await request_context.get(
+                url,
+                timeout=25000,
+                headers={"Accept": "*/*", "Cache-Control": "no-cache"},
+            )
+            body = await response.body()
+            headers = response.headers
+            sample = " ".join(body[:180].decode("utf-8", errors="replace").split())[:115]
+            mime = headers.get("content-type", "غير معروف")
+            html_body = (
+                "text/html" in mime.lower()
+                or sample.lower().startswith(("<!doctype html", "<html", "<head", "<body"))
+            )
+            verdict = "HTML بدل JS" if html_body else (
+                "استجابة تبدو JavaScript" if any(
+                    item in mime.lower() for item in ("javascript", "ecmascript")
+                ) else "المحتوى ليس HTML ظاهرًا لكن MIME غير حاسم"
+            )
+            results.append(
+                f"طلب من BrowserContext (كوكيز الجلسة): HTTP {response.status} | "
+                f"{verdict} | MIME={mime[:65]} | bytes={len(body)} | "
+                f"sha256={hashlib.sha256(body).hexdigest()[:16]} | "
+                f"URL={safe_page_url(response.url)} | البداية={sample}"
+            )
+        except Exception as exc:
+            results.append(
+                f"طلب BrowserContext فشل: {type(exc).__name__}: {str(exc)[:130]} | "
+                f"URL={safe_page_url(url)}"
+            )
+    return results
 
 
 async def compare_assets_as_direct_navigation(browser_context, diagnostics, limit=3):
@@ -1903,6 +1964,10 @@ async def login_to_qureo(
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
                 direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
+                browser_context_asset_checks = await probe_assets_with_browser_context(
+                    context, diagnostics, limit=4
+                )
+                diagnostics["browser_context_asset_checks"] = browser_context_asset_checks
                 direct_navigation_checks = await compare_assets_as_direct_navigation(
                     context, diagnostics, limit=3
                 )
@@ -1931,6 +1996,8 @@ async def login_to_qureo(
                         + first_attempt_diagnostic[:400]
                         + " | فحص استجابات المتصفح: "
                         + " | ".join(direct_asset_checks[:3])[:400]
+                        + " | مقارنة الطلب عبر جلسة Browserbase وملفات الارتباط: "
+                        + " | ".join(browser_context_asset_checks[:4])[:900]
                         + " | مقارنة فتح الملفات مباشرة في Chrome: "
                         + " | ".join(direct_navigation_checks[:3])[:700]
                         + " | "
