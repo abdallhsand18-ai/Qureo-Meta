@@ -588,82 +588,111 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
 
 
 
-async def diagnose_origin_from_python():
-    """Compare origin/CDN asset delivery using Python's standard-library HTTP client."""
+async def diagnose_origin_from_python(asset_urls=None):
+    """Compare the exact JS URLs seen by Chrome with direct HTTP from this host.
+
+    Only public static asset URLs on the official QUREO host are tested.
+    Responses are inspected in memory; no HTML fallback is cached or executed.
+    """
     import socket
     import urllib.request
     import urllib.error
+    from urllib.parse import urlsplit
 
     host = "me-portal.qureo.education"
-    paths = (
-        "/assets/manifest-0a4c9b4f.js",
+    default_paths = (
         "/assets/entry.client-DGTQHa9d.js",
         "/assets/root-BaihgTLR.js",
+        "/assets/components-RHNDe0V3.js",
+        "/assets/sentry.client-DnTPmXJy.js",
     )
-    lines = ["فحص اتصال Python المباشر من بيئة الاستضافة:"]
+    targets = []
+    for raw_url in (asset_urls or []):
+        try:
+            parsed = urlsplit(str(raw_url))
+            if parsed.scheme == "https" and parsed.hostname == host and parsed.path.startswith("/assets/"):
+                clean_url = f"https://{host}{parsed.path}"
+                if clean_url not in targets:
+                    targets.append(clean_url)
+        except Exception:
+            continue
+    if not targets:
+        targets = [f"https://{host}{path}" for path in default_paths]
+    targets = targets[:6]
+
+    lines = ["مقارنة ملفات JavaScript الفعلية التي طلبها Chrome مع Python من نفس الاستضافة:"]
     try:
         addresses = sorted({
-            item[4][0] for item in socket.getaddrinfo(
-                host, 443, type=socket.SOCK_STREAM
-            )
+            item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         })
         lines.append("DNS: " + (", ".join(addresses[:8]) if addresses else "لم يرجع عناوين"))
     except Exception as exc:
-        lines.append(f"DNS ERROR: {type(exc).__name__}: {str(exc)[:160]}")
+        lines.append(f"DNS ERROR: {type(exc).__name__}: {str(exc)[:140]}")
 
     lines.append(
         "إعداد Proxy في البيئة: "
-        + ("موجود (تم إخفاء القيمة)" if any(
+        + ("موجود (القيمة مخفية)" if any(
             os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
         ) else "غير مضبوط")
     )
 
-    def fetch_one(path):
-        url = "https://" + host + path
+    user_agents = (
+        ("Chrome Android", ANDROID_USER_AGENT),
+        ("Chrome Desktop", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    )
+
+    def fetch_one(url, profile, user_agent):
         request = urllib.request.Request(
             url,
             headers={
-                "User-Agent": ANDROID_USER_AGENT,
+                "User-Agent": user_agent,
                 "Accept": "*/*",
                 "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
             },
             method="GET",
         )
         try:
-            with urllib.request.urlopen(request, timeout=18) as response:
+            with urllib.request.urlopen(request, timeout=15) as response:
                 body = response.read(1024 * 1024)
                 headers = response.headers
                 content_type = headers.get("Content-Type", "غير معروف")
-                sample = " ".join(body[:180].decode("utf-8", errors="replace").split())[:115]
+                sample = " ".join(body[:180].decode("utf-8", errors="replace").split())[:105]
+                lowered = sample.lower()
                 is_html = (
                     "text/html" in content_type.lower()
-                    or sample.lower().startswith(("<!doctype html", "<html"))
+                    or lowered.startswith(("<!doctype html", "<html", "<head", "<body"))
+                )
+                js_mime = any(token in content_type.lower() for token in ("javascript", "ecmascript"))
+                verdict = "HTML بدل JS" if is_html else (
+                    "JS MIME" if js_mime else "ليس HTML ظاهرًا؛ MIME يحتاج مراجعة"
                 )
                 return (
-                    f"{path}: HTTP {response.status} | MIME={content_type[:75]} | "
-                    f"bytes<={len(body)} | sha256={hashlib.sha256(body).hexdigest()[:20]} | "
-                    f"body={'HTML' if is_html else 'ليس HTML ظاهرًا'} | "
-                    f"server={headers.get('Server', 'غير معروف')[:55]} | "
-                    f"x-cache={headers.get('X-Cache', 'غير موجود')[:55]} | "
-                    f"final={response.geturl()[:180]} | بداية={sample}"
+                    f"{profile} | HTTP {response.status} | {verdict} | "
+                    f"MIME={content_type[:65]} | bytes={len(body)} | "
+                    f"sha256={hashlib.sha256(body).hexdigest()[:16]} | "
+                    f"server={headers.get('Server', '؟')[:40]} | "
+                    f"x-cache={headers.get('X-Cache', '؟')[:45]} | "
+                    f"URL={response.geturl()[:150]} | بداية={sample}"
                 )
         except urllib.error.HTTPError as exc:
-            try:
-                body = exc.read(500)
-                sample = " ".join(body.decode("utf-8", errors="replace").split())[:100]
-            except Exception:
-                sample = "تعذر قراءة الجسم"
-            return f"{path}: HTTP ERROR {exc.code} | {type(exc).__name__} | {sample}"
+            return f"{profile} | HTTP {exc.code} | {url}"
         except Exception as exc:
-            return f"{path}: NETWORK ERROR {type(exc).__name__}: {str(exc)[:180]}"
+            return f"{profile} | NETWORK ERROR {type(exc).__name__}: {str(exc)[:120]} | {url}"
 
-    results = await asyncio.gather(
-        *(asyncio.to_thread(fetch_one, path) for path in paths),
-        return_exceptions=True,
-    )
+    jobs = [
+        asyncio.to_thread(fetch_one, url, profile, agent)
+        for url in targets
+        for profile, agent in user_agents
+    ]
+    results = await asyncio.gather(*jobs, return_exceptions=True)
     lines.extend(str(item) for item in results)
-    return "\n".join(lines)[:2400]
-
+    lines.append(
+        "ملاحظة: المقارنة تحدد اختلاف الاستجابة بين ملفات Chrome الفعلية وطلب Python؛ "
+        "ولا تثبت وحدها حظر IP أو سببًا محددًا لدى CDN."
+    )
+    return "\n".join(lines)[:3000]
 
 async def probe_javascript_assets(page, browser_context=None, diagnostics=None, limit=8):
     """Return checks captured from the browser's own script responses.
@@ -1201,7 +1230,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # from the same EthioDeploy container. Only valid JS responses can
             # ever be considered for a future local asset cache; HTML fallbacks
             # are reported and never saved/executed as JavaScript.
-            origin_diagnostic = await diagnose_origin_from_python()
+            origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
             text = (
                 f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
                 f"HTTP: {status}\n"
@@ -1832,7 +1861,7 @@ async def login_to_qureo(
                 # Compare Chrome's failed asset loads with an independent
                 # Python stdlib HTTP request from this exact hosting container.
                 # This is diagnostic only: no proxy, header spoofing, or bypass.
-                python_origin_diagnostic = await diagnose_origin_from_python()
+                python_origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
                 await context.close()
                 await browser.close()
                 await playwright.stop()
