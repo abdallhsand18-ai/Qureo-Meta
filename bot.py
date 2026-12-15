@@ -32,7 +32,7 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
-from contextlib import contextmanager
+from contextlib import contextmanager, asynccontextmanager
 
 from telegram import (
     Update,
@@ -1197,6 +1197,7 @@ async def show_research_review(message, data):
         "📋 مراجعة بيانات المشروع البحثي", "",
         f"🧭 المسار: {RESEARCH_PATHS.get(data.get('research_path'), 'غير محدد')}",
         f"📚 المادة: {data.get('research_subject', 'غير محددة')}",
+        f"🌐 لغة البحث: {'English' if is_english_research(data) else 'العربية'}",
         f"🔎 السؤال البحثي: {data.get('research_question', 'غير محدد')}",
         f"👥 عدد الفريق: {data.get('team_size', 0)}", "👤 أسماء الفريق:",
     ]
@@ -1239,9 +1240,15 @@ def register_arabic_pdf_font():
 
 
 def is_english_research(data):
-    """Research language follows the selected subject, never the QUREO school type."""
-    subject = str(data.get("research_subject", "")).strip().lower()
-    return subject in {"اللغة الإنجليزية", "الإنجليزية", "english", "english language"}
+    """Detect English by the selected research subject, independently of school type."""
+    import unicodedata
+    subject = unicodedata.normalize("NFKC", str(data.get("research_subject", ""))).strip().casefold()
+    subject = re.sub(r"[\u064B-\u065F\u0670]", "", subject)
+    subject = subject.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    compact = re.sub(r"\s+", " ", subject)
+    aliases = {"اللغة الانجليزية", "انجليزي", "الانجليزيه", "لغة انجليزية",
+               "english", "english language", "second language", "foreign language"}
+    return compact in aliases or "english" in compact or "انجليزي" in compact or "الانجليزيه" in compact
 
 
 def call_gemini_research(data):
@@ -1292,7 +1299,10 @@ Writing and evidence requirements:
 - Where a verified citation is unavailable, write [Add a verified source and page number]. For field findings not yet collected, write [Complete after conducting the fieldwork].
 - Include five proposed teacher-interview questions and blank fields for date, teacher name, and consent.
 - Include five survey questions and an empty results table for counts and percentages. State: percentage = number of responses ÷ total responses × 100.
-- Include tables for team roles/sub-questions and references.
+- Include well-formatted Markdown tables for team roles/sub-questions, at least two genuine topic-comparison tables, field-survey results (blank until collected), and references.
+- Every comparison table must state its criteria and explain the meaning of the comparison. Never invent measurements or survey results.
+- Answer the main research question and every sub-question directly; define key terms, explain causes and effects, discuss limitations, and give evidence-based recommendations.
+- Use numbered subsections, informative headings, transitions, and a concise evidence-based conclusion.
 - Do not claim that this template is officially approved by the Ministry. Tell students to verify the current requirements with their teacher and school.
 - For the programming pathway, include a practical website plan of 5–6 pages; do not claim that an unbuilt website is attached.
 - Add an AI-use disclosure explaining that Gemini assisted with the draft and that students are responsible for reviewing facts and sources.
@@ -1325,7 +1335,10 @@ Writing and evidence requirements:
 - ممنوع اختلاق المراجع أو أرقام الصفحات أو المقابلات أو نتائج الاستبيان أو النسب أو التجارب. ضع [يُستكمل بمرجع موثوق ورقم الصفحة] عند غياب التوثيق، و[تُملأ بعد التطبيق] للنتائج الميدانية غير المتاحة.
 - قدم 5 أسئلة مقابلة مقترحة للمعلم وخانات التاريخ والاسم والموافقة.
 - قدم 5 أسئلة استبيان وجدولًا فارغًا للعدد والنسبة، مع معادلة النسبة = عدد الإجابات ÷ إجمالي الإجابات × 100.
-- أدرج جدول توزيع الطلاب والأدوار والأسئلة الفرعية وجدول المراجع.
+- أدرج جداول Markdown واضحة لتوزيع الطلاب والأدوار والأسئلة الفرعية، وجدولين مقارنين على الأقل بمعايير مقارنة محددة، وجدول الاستبيان الفارغ، وجدول المراجع.
+- يجب أن يشرح النص معنى كل مقارنة، ويجيب مباشرة عن السؤال الرئيسي وكل سؤال فرعي، مع تعريف المصطلحات وتحليل الأسباب والنتائج والقيود والتوصيات المدعومة بالمصادر.
+- لا تختلق أرقامًا أو نتائج أو قياسات لإكمال الجداول؛ استخدم خانات فارغة عند غياب بيانات حقيقية.
+- استخدم عناوين فرعية مرقمة وانتقالات منطقية وخاتمة تستند إلى الأدلة.
 - لا تدّع اعتماد الوزارة لهذا القالب؛ اطلب مراجعة المعلم والمدرسة للتعليمات الرسمية.
 - في مسار البرمجة، أدرج مخطط موقع تطبيقي من 5-6 صفحات دون الادعاء بإرفاق موقع غير منشأ.
 - أضف إفصاحًا عن استخدام Gemini وأن الفريق مسؤول عن المراجعة والتحقق.
@@ -1504,7 +1517,7 @@ def create_research_pdf(data, research_text):
     ]
     cover_rows = [
         [Paragraph(shape(labels["path"]), body_style), Paragraph(shape(path_value), body_style)],
-        [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape(data.get("research_subject", "")), body_style)],
+        [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape("English Language" if english and is_english_research(data) else data.get("research_subject", "")), body_style)],
         [Paragraph(shape(labels["team"]), body_style), Paragraph(shape(team_separator.join(data.get("team_names", []))), body_style)],
     ]
     cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="LEFT" if english else "RIGHT")
@@ -1549,14 +1562,65 @@ def create_research_pdf(data, research_text):
         story.append(Paragraph(html.escape(shape(f"{index}. {heading}")), body_style))
     story.append(PageBreak())
 
-    for line in lines:
-        clean = line.strip()
+    def render_markdown_table(table_lines):
+        parsed_rows = []
+        for raw_row in table_lines:
+            cells = [cell.strip() for cell in raw_row.strip().strip("|").split("|")]
+            if not cells or all(re.fullmatch(r"[:\-\s]+", cell or "-") for cell in cells):
+                continue
+            parsed_rows.append(cells)
+        if len(parsed_rows) < 2:
+            return False
+        column_count = max(len(row) for row in parsed_rows)
+        if column_count < 2:
+            return False
+        table_data = []
+        for row_index, row in enumerate(parsed_rows):
+            row = row + [""] * (column_count - len(row))
+            cell_style = ParagraphStyle(
+                f"QureoTableCell{row_index}", parent=body_style,
+                fontSize=9.2, leading=13, spaceAfter=0, spaceBefore=0,
+                alignment=align,
+            )
+            table_data.append([
+                Paragraph(html.escape(shape(cell)).replace("\n", "<br/>"), cell_style)
+                for cell in row
+            ])
+        table = Table(table_data, colWidths=[15*cm / column_count] * column_count,
+                      repeatRows=1, hAlign="LEFT" if english else "RIGHT")
+        table.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#9AAFC4")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#DCE8F4")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#12345A")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([Spacer(1, 5), table, Spacer(1, 10)])
+        return True
+
+    index = 0
+    while index < len(lines):
+        clean = lines[index].strip()
+        if clean.startswith("|"):
+            table_lines = []
+            while index < len(lines) and lines[index].strip().startswith("|"):
+                table_lines.append(lines[index].strip())
+                index += 1
+            if render_markdown_table(table_lines):
+                continue
+            for raw_line in table_lines:
+                story.append(Paragraph(html.escape(shape(raw_line)), body_style))
+            continue
         if clean.startswith("#"):
             heading = clean.lstrip("# ").strip()
             story.append(Paragraph(html.escape(shape(heading)), heading_style))
         else:
             safe = html.escape(shape(clean)).replace("\n", "<br/>")
             story.append(Paragraph(safe, body_style))
+        index += 1
 
     story.extend([
         PageBreak(),
@@ -1588,16 +1652,48 @@ def create_research_pdf(data, research_text):
     doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
     return output_path
 
+@asynccontextmanager
+async def research_capacity_slot():
+    """Limit simultaneous research jobs; admin can change the limit at runtime."""
+    global _ACTIVE_RESEARCH_JOBS
+    while True:
+        try:
+            limit = int(get_setting("research_concurrency", "2"))
+        except (TypeError, ValueError):
+            limit = 2
+        limit = max(1, min(3, limit))
+        if _ACTIVE_RESEARCH_JOBS < limit:
+            _ACTIVE_RESEARCH_JOBS += 1
+            break
+        await asyncio.sleep(0.5)
+    try:
+        yield
+    finally:
+        _ACTIVE_RESEARCH_JOBS = max(0, _ACTIVE_RESEARCH_JOBS - 1)
+
+
+_ACTIVE_RESEARCH_JOBS = 0
+
+
 def research_progress_text(percent, stage):
-    filled = max(0, min(10, int(percent // 10)))
-    bar = "🟩" * filled + "⬜" * (10 - filled)
+    percent = max(0, min(100, int(percent)))
+    filled = max(0, min(12, round(percent / 100 * 12)))
+    bar = "🟦" * filled + "▫️" * (12 - filled)
+    milestones = [(5, "استلام البيانات"), (20, "كتابة البحث"),
+                  (65, "تنسيق PDF"), (85, "إرسال الملف"), (100, "اكتمل بنجاح")]
+    current = next((label for value, label in reversed(milestones) if percent >= value),
+                   "بدء التجهيز")
     return (
-        "📄 *جاري إنشاء ملف البحث*\n"
-        "━━━━━━━━━━━━━━━━━━\n"
+        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       📚 *QUREO META*\n"
+        "       *إنشاء المشروع البحثي*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        f"⚡ *{percent}%*  ·  {current}\n"
         f"{bar}\n"
-        f"*تقدم مراحل التنفيذ: {percent}%*\n"
-        f"🔄 المرحلة الحالية: {stage}\n\n"
-        "قد تستغرق كتابة المحتوى بعض الوقت؛ اترك المحادثة مفتوحة."
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔄 *المرحلة الحالية*\n{stage}\n\n"
+        "🛡️ يتم تجهيز البحث وتنسيق الجداول والغلاف والفهرس.\n"
+        "_النسبة تمثل مراحل التنفيذ، وقد تثبت أثناء كتابة المحتوى._"
     )
 
 
@@ -1623,7 +1719,9 @@ async def generate_and_send_research(query, update, context):
     context.user_data["research_generating"] = True
     try:
         await update_research_progress(
-            status, 20, "كتابة محتوى البحث والتحقق من بنية الأقسام."
+            status, 20,
+            "كتابة المحتوى والإجابات والتحليلات والجداول باللغة "
+            + ("الإنجليزية." if is_english_research(data) else "العربية.")
         )
         await context.bot.send_chat_action(chat_id=user_id, action="typing")
         research_text = await asyncio.to_thread(call_gemini_research, data)
@@ -1638,7 +1736,7 @@ async def generate_and_send_research(query, update, context):
         )
         await context.bot.send_chat_action(chat_id=user_id, action="upload_document")
         filename = (
-            f"Research_{data.get('research_subject', 'Project')}.pdf"
+            "Research_English_Language.pdf"
             if is_english_research(data)
             else f"بحث_{data.get('research_subject', 'مشروع')}.pdf"
         )
@@ -1651,7 +1749,7 @@ async def generate_and_send_research(query, update, context):
             )
         await update_research_progress(status, 100, "اكتمل الإنشاء وتم إرسال الملف بنجاح.")
         audit("research_pdf_generated", f"user_id={user_id}; subject={data.get('research_subject','')}", user_id)
-        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+        for key in ("research_path", "research_subject", "research_language", "research_question", "team_size", "team_names", "research_step"):
             context.user_data.pop(key, None)
     except Exception as exc:
         logger.exception("Research PDF generation failed")
@@ -1674,13 +1772,13 @@ async def generate_and_send_research(query, update, context):
 def main_menu_keyboard():
     rows = []
     if feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🎓  دخول المسار التعليمي QUREO", callback_data="restart")])
+        rows.append([InlineKeyboardButton("🎓 ابدأ رحلة QUREO التعليمية", callback_data="restart")])
     if feature_enabled("research"):
-        rows.append([InlineKeyboardButton("📄  مشروع بحث تانية بكالوريا", callback_data="research_start")])
+        rows.append([InlineKeyboardButton("📘 مشروع بحث تانية بكالوريا 2027", callback_data="research_start")])
     rows.extend([
         [
-            InlineKeyboardButton("ℹ️ دليل الاستخدام", callback_data="help_info"),
-            InlineKeyboardButton("🔐 حالة الاشتراك", callback_data="subscription_status"),
+            InlineKeyboardButton("📖 دليل الاستخدام", callback_data="help_info"),
+            InlineKeyboardButton("🛡️ حالة العضوية", callback_data="subscription_status"),
         ],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
@@ -1690,9 +1788,9 @@ def main_menu_keyboard():
 def home_keyboard():
     rows = []
     if feature_enabled("school_ar") and feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🇪🇬  حكومي عربي", callback_data="school_ar")])
+        rows.append([InlineKeyboardButton("🇪🇬 حكومي عربي", callback_data="school_ar")])
     if feature_enabled("school_en") and feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🌍  مدارس لغات", callback_data="school_en")])
+        rows.append([InlineKeyboardButton("🌍 مدارس لغات", callback_data="school_en")])
     if not rows:
         rows.append([InlineKeyboardButton("🛠️ مسار QUREO متوقف للصيانة", callback_data="feature_unavailable")])
     return InlineKeyboardMarkup(rows)
@@ -1841,6 +1939,7 @@ def admin_keyboard():
             InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0"),
         ],
         [InlineKeyboardButton("🎛️ تحكم الخدمات والصيانة", callback_data="admin_features")],
+        [InlineKeyboardButton("🚀 سرعة وأداء البوت", callback_data="admin_speed")],
         [
             InlineKeyboardButton("📣 بث رسالة", callback_data="admin_broadcast"),
             InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
@@ -1953,6 +2052,43 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
 
     if data == "admin_home":
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
+
+    elif data == "admin_speed":
+        try:
+            selected = max(1, min(3, int(get_setting("research_concurrency", "2"))))
+        except (TypeError, ValueError):
+            selected = 2
+        labels = {1: "🐢 هادئ — مهمة بحث واحدة", 2: "⚖️ متوازن — مهمتان معًا",
+                  3: "🚀 سريع — 3 مهام معًا"}
+        rows = [[InlineKeyboardButton(("✅ " if selected == value else "") + label,
+                                      callback_data=f"admin_speed_set:{value}")]
+                for value, label in labels.items()]
+        rows.append([InlineKeyboardButton("↩️ مركز الإدارة", callback_data="admin_home")])
+        await safe_edit(query,
+            "🚀 *إعداد سرعة وأداء البوت*\n\n"
+            "اختر عدد ملفات البحث التي يمكن تجهيزها في الوقت نفسه. "
+            "الوضع السريع يزيد عدد الطلبات المتزامنة، لكنه قد يستهلك حصة Gemini أسرع.\n\n"
+            f"الوضع الحالي: *{labels.get(selected, labels[2])}*",
+            reply_markup=InlineKeyboardMarkup(rows), parse_mode="Markdown")
+
+    elif data.startswith("admin_speed_set:"):
+        try:
+            value = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            value = 0
+        if value not in (1, 2, 3):
+            await safe_edit(query, "اختيار السرعة غير صالح.", reply_markup=admin_keyboard())
+            return
+        set_setting("research_concurrency", str(value))
+        audit("research_speed", f"max_concurrent_jobs={value}", update.effective_user.id)
+        labels = {1: "هادئ", 2: "متوازن", 3: "سريع"}
+        await safe_edit(query,
+            f"✅ تم ضبط الأداء على وضع *{labels[value]}*.\n"
+            f"الحد الأقصى الآن: *{value}* مهام بحث متزامنة.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🚀 إعداد السرعة", callback_data="admin_speed")],
+                [InlineKeyboardButton("↩️ مركز الإدارة", callback_data="admin_home")],
+            ]), parse_mode="Markdown")
 
     elif data == "admin_features":
         rows = [[InlineKeyboardButton(f"{'🟢 يعمل' if feature_enabled(k) else '🔴 صيانة'} · {v}", callback_data=f"admin_feature_toggle:{k}")] for k, v in FEATURE_LABELS.items()]
@@ -2425,16 +2561,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     await send_brand_photo(
         update.effective_message, "welcome.jpg",
-        "🕷️ *QUREO META*\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "مرحبًا بك في منصتك التعليمية الذكية.",
+        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       🕷️ *QUREO META*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "أهلًا بك في مركزك التعليمي الذكي! ✨\n"
+        "📚 تعلّم، تابع ملفات الدروس، وأنشئ مشروعك البحثي في مكان واحد.\n"
+        "⚡ تجربة منظمة وخطوات واضحة من البداية حتى استلام ملفك.",
         parse_mode="Markdown",
     )
     if not await is_channel_subscribed(context.bot, update.effective_user.id):
         await ask_channel_subscription(update.effective_message)
         return
     await update.effective_message.reply_text(
-        "✨ *القائمة الرئيسية*\n━━━━━━━━━━━━━━━━━━\nاختر الخدمة التي تريد استخدامها:",
+        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       ✨ *القائمة الرئيسية*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "أنت الآن في QUREO META. اختر وجهتك، وسنرشدك خطوة بخطوة. 👇",
         reply_markup=main_menu_keyboard(),
         parse_mode="Markdown",
     )
@@ -2658,8 +2800,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_edit(query, "اختيار المادة غير صالح.", reply_markup=research_path_keyboard())
             return
         context.user_data["research_subject"] = subject
+        context.user_data["research_language"] = "en" if is_english_research({"research_subject": subject}) else "ar"
         context.user_data["research_step"] = "question"
-        await safe_edit(query, "🔎 اكتب السؤال البحثي أو عنوان البحث الذي اختاره فريقك:",
+        language_note = ("سيُكتب البحث كاملًا باللغة الإنجليزية، بما في ذلك الغلاف والفهرس والجداول والمراجع."
+                         if is_english_research({"research_subject": subject}) else "سيُكتب البحث باللغة العربية.")
+        await safe_edit(query, f"🔎 اكتب السؤال البحثي أو عنوان البحث الذي اختاره فريقك.\n\n🌐 {language_note}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 تغيير المادة", callback_data="research_back_subject")],
                 [InlineKeyboardButton("❌ إلغاء", callback_data="research_cancel")]]))
@@ -2705,7 +2850,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "research_restart":
-        for key in ("research_path", "research_subject", "research_question", "team_size", "team_names", "research_step"):
+        for key in ("research_path", "research_subject", "research_language", "research_question", "team_size", "team_names", "research_step"):
             context.user_data.pop(key, None)
         await safe_edit(query, "اختر المسار الدراسي من البداية:", reply_markup=research_path_keyboard())
         return
@@ -2726,18 +2871,29 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             await safe_edit(query, "⚠️ خدمة إنشاء الملف غير متاحة حاليًا. تم تنبيه الإدارة تلقائيًا.")
             return
-        await safe_edit(query, "🚀 تم تأكيد البيانات. بدأ إنشاء البحث وملف PDF...")
-        await generate_and_send_research(query, update, context)
+        if context.user_data.get("research_generating"):
+            await safe_edit(query, "⏳ طلب البحث قيد الانتظار أو الإنشاء بالفعل. تابع رسالة التقدم.")
+            return
+        context.user_data["research_generating"] = True
+        try:
+            await safe_edit(query, "🚀 تم تأكيد البيانات. إذا كانت هناك مهام أخرى فسينتظر البحث دوره، ثم يبدأ تجهيز المحتوى وملف PDF...")
+            async with research_capacity_slot():
+                await generate_and_send_research(query, update, context)
+        finally:
+            context.user_data.pop("research_generating", None)
         return
 
     if data == "restart":
         await close_user_session(update.effective_user.id)
         context.user_data.clear()
         await safe_edit(query,
-            "🕷️ *QUREO META · SYSTEM ONLINE*\n\n◈ اختر مسار المدرسة أو خدمة البحث:",
+            "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       🕷️ *QUREO META*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "✨ رجعنا للقائمة الرئيسية. اختر الخدمة التي تريدها:",
             reply_markup=InlineKeyboardMarkup(
                 [list(row) for row in home_keyboard().inline_keyboard]
-                + ([[InlineKeyboardButton("📄 إنشاء بحث تانية بكالوريا", callback_data="research_start")]]
+                + ([[InlineKeyboardButton("📘 مشروع بحث 2027", callback_data="research_start")]]
                    if feature_enabled("research") else [])
             ),
             parse_mode="Markdown",
