@@ -1347,8 +1347,8 @@ def create_research_pdf(data, research_text):
             heading = clean.lstrip("# ").strip()
             story.append(Paragraph(shape_arabic(heading), heading_style))
         else:
-            safe = html.escape(clean).replace("\n", "<br/>")
-            story.append(Paragraph(shape_arabic(safe), body_style))
+            safe = html.escape(shape_arabic(clean)).replace("\n", "<br/>")
+            story.append(Paragraph(safe, body_style))
 
     story.append(PageBreak())
     story.append(Paragraph(shape_arabic("إفصاح استخدام أدوات الذكاء الاصطناعي"), title_style))
