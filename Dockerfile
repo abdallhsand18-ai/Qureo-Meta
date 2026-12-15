@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libatomic1 fonts-noto-core \
+    && apt-get install -y --no-install-recommends ca-certificates libatomic1 fonts-noto-core fonts-dejavu-core fonts-liberation2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
