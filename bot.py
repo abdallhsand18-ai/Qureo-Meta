@@ -137,8 +137,45 @@ def is_private(update: Update) -> bool:
 def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
-async def start_managed_browser(playwright, viewport, mobile=False):
-    """Start Browserbase cloud Chrome when configured, otherwise local Chrome/Chromium."""
+async def get_or_create_browserbase_context(user_id: int):
+    """Return a persistent Browserbase profile dedicated to one Telegram user."""
+    api_key = os.getenv("BROWSERBASE_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    setting_key = f"browserbase_context_{int(user_id)}"
+    saved_context_id = get_setting(setting_key, "").strip()
+    if saved_context_id:
+        return saved_context_id
+
+    project_id = os.getenv(
+        "BROWSERBASE_PROJECT_ID",
+        "8adc023a-ea20-4137-a92c-3f3c7c129b8b",
+    ).strip()
+    payload = {"projectId": project_id} if project_id else {}
+
+    async with httpx.AsyncClient(timeout=35) as client:
+        response = await client.post(
+            "https://api.browserbase.com/v1/contexts",
+            headers={
+                "X-BB-API-Key": api_key,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        response.raise_for_status()
+        data = response.json()
+
+    context_id = data.get("id")
+    if not context_id:
+        raise RuntimeError("Browserbase لم يُرجع Context ID.")
+    set_setting(setting_key, context_id)
+    logger.info("Created persistent Browserbase context for Telegram user %s", user_id)
+    return context_id
+
+
+async def start_managed_browser(playwright, viewport, mobile=False, context_id=None):
+    """Start Browserbase cloud Chrome with an optional persistent user profile."""
     api_key = os.getenv("BROWSERBASE_API_KEY", "").strip()
     browser = None
     context = None
@@ -147,12 +184,22 @@ async def start_managed_browser(playwright, viewport, mobile=False):
 
     if api_key:
         try:
-            payload = {
-                "browserSettings": {
-                    "viewport": viewport,
-                    "os": "mobile" if mobile else "linux",
-                }
+            browser_settings = {
+                "viewport": viewport,
+                "os": "mobile" if mobile else "linux",
             }
+            if context_id:
+                browser_settings["context"] = {
+                    "id": context_id,
+                    "persist": True,
+                }
+            payload = {"browserSettings": browser_settings}
+            project_id = os.getenv(
+                "BROWSERBASE_PROJECT_ID",
+                "8adc023a-ea20-4137-a92c-3f3c7c129b8b",
+            ).strip()
+            if project_id:
+                payload["projectId"] = project_id
             async with httpx.AsyncClient(timeout=35) as client:
                 response = await client.post(
                     "https://api.browserbase.com/v1/sessions",
@@ -1878,10 +1925,12 @@ async def login_to_qureo(
     browser_errors = []
 
     try:
+        browserbase_context_id = await get_or_create_browserbase_context(user_id)
         browser, context, browser_name, browserbase_session_id = await start_managed_browser(
             playwright,
             viewport={"width": 412, "height": 915},
             mobile=True,
+            context_id=browserbase_context_id,
         )
         page = await context.new_page()
         try:
@@ -2216,6 +2265,7 @@ async def login_to_qureo(
             "page": page,
             "browser_name": browser_name,
             "browserbase_session_id": browserbase_session_id,
+            "browserbase_context_id": browserbase_context_id,
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
