@@ -1681,8 +1681,8 @@ def research_progress_text(percent, stage):
     bar = "🟦" * filled + "▫️" * (12 - filled)
     milestones = [(5, "استلام البيانات"), (20, "كتابة البحث"),
                   (65, "تنسيق PDF"), (85, "إرسال الملف"), (100, "اكتمل بنجاح")]
-    current = max((label for value, label in milestones if percent >= value),
-                  default="بدء التجهيز")
+    current = next((label for value, label in reversed(milestones) if percent >= value),
+                   "بدء التجهيز")
     return (
         "╭━━━━━━━━━━━━━━━━━━━━╮\n"
         "       📚 *QUREO META*\n"
@@ -2868,9 +2868,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             await safe_edit(query, "⚠️ خدمة إنشاء الملف غير متاحة حاليًا. تم تنبيه الإدارة تلقائيًا.")
             return
-        await safe_edit(query, "🚀 تم تأكيد البيانات. إذا كانت هناك مهام أخرى فسينتظر البحث دوره، ثم يبدأ تجهيز المحتوى وملف PDF...")
-        async with research_capacity_slot():
-            await generate_and_send_research(query, update, context)
+        if context.user_data.get("research_generating"):
+            await safe_edit(query, "⏳ طلب البحث قيد الانتظار أو الإنشاء بالفعل. تابع رسالة التقدم.")
+            return
+        context.user_data["research_generating"] = True
+        try:
+            await safe_edit(query, "🚀 تم تأكيد البيانات. إذا كانت هناك مهام أخرى فسينتظر البحث دوره، ثم يبدأ تجهيز المحتوى وملف PDF...")
+            async with research_capacity_slot():
+                await generate_and_send_research(query, update, context)
+        finally:
+            context.user_data.pop("research_generating", None)
         return
 
     if data == "restart":
