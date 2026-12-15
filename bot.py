@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import hashlib
+import ipaddress
 import os
 
 # Force direct outbound connections: do not inherit proxy settings from the host.
@@ -69,10 +70,10 @@ SCHOOL_NAMES = {
 }
 
 COURSE_NAMES = {
-    "course_js1": "JavaScript - أولى ثانوي",
-    "course_js2": "JavaScript - تانية ثانوي",
-    "course_py": "Python - تانية ثانوي",
-    "course_finance": "الثقافة المالية - تانية ثانوي",
+    "course_js1": "JavaScript - أولى ثانوي (42 فصل)",
+    "course_js2": "JavaScript - تانية ثانوي (54 فصل)",
+    "course_py": "Python - تانية ثانوي (25 فصل)",
+    "course_finance": "الثقافة المالية - تانية ثانوي (134 درس)",
 }
 
 
@@ -833,6 +834,16 @@ async def discover_downloadable_files(page):
         seen.add(url.href);
         out.push({url: url.href, label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس'});
       }
+      for (const entry of performance.getEntriesByType('resource')) {
+        let url;
+        try { url = new URL(entry.name, document.baseURI); } catch (_) { continue; }
+        if (url.protocol !== 'https:' || seen.has(url.href)) continue;
+        if (!/\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(url.pathname)) continue;
+        const words = url.pathname.toLowerCase();
+        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
+        seen.add(url.href);
+        out.push({url: url.href, label: url.pathname.split('/').pop() || 'ملف درس'});
+      }
       return out;
     }""")
     candidates = []
@@ -845,6 +856,12 @@ async def discover_downloadable_files(page):
                 continue
             if host in {"localhost"} or host.endswith(".localhost"):
                 continue
+            try:
+                address = ipaddress.ip_address(host)
+                if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
+                    continue
+            except ValueError:
+                pass
             candidates.append({
                 "url": url,
                 "label": str(item.get("label") or "ملف درس")[:100],
@@ -1557,15 +1574,15 @@ async def show_courses(query, grade):
     if grade == "grade_1":
         rows = [[
             InlineKeyboardButton(
-                "⚡ JavaScript · الصف الأول",
+                "⚡ JavaScript · 42 فصل",
                 callback_data="course_js1",
             )
         ]]
     else:
         rows = [
-            [InlineKeyboardButton("⚡ JavaScript · الصف الثاني", callback_data="course_js2")],
-            [InlineKeyboardButton("🐍 Python · الصف الثاني", callback_data="course_py")],
-            [InlineKeyboardButton("💰 الثقافة المالية · SPX", callback_data="course_finance")],
+            [InlineKeyboardButton("⚡ JavaScript · 54 فصل", callback_data="course_js2")],
+            [InlineKeyboardButton("🐍 Python · 25 فصل", callback_data="course_py")],
+            [InlineKeyboardButton("💰 الثقافة المالية · 134 درس", callback_data="course_finance")],
         ]
 
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
@@ -2287,6 +2304,8 @@ async def close_user_session(user_id: int):
             except Exception:
                 pass
 
+
+    shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
 
     playwright = session.get("playwright")
     if playwright:
