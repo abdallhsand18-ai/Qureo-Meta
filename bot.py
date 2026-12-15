@@ -1817,6 +1817,11 @@ async def login_to_qureo(
     browser_errors = []
 
     try:
+        browser, context, browser_name, _browser_session_id = await start_managed_browser(
+            playwright,
+            viewport={"width": 412, "height": 915},
+            mobile=True,
+        )
         page = await context.new_page()
         try:
             await page.set_viewport_size({"width": 412, "height": 915})
