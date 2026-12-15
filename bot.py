@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import hashlib
+import ipaddress
 import os
 
 # Force direct outbound connections: do not inherit proxy settings from the host.
@@ -11,6 +12,8 @@ import re
 import sqlite3
 import zipfile
 import shutil
+import tempfile
+from urllib.parse import unquote, urlsplit
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 from contextlib import contextmanager
@@ -67,10 +70,10 @@ SCHOOL_NAMES = {
 }
 
 COURSE_NAMES = {
-    "course_js1": "JavaScript - أولى ثانوي",
-    "course_js2": "JavaScript - تانية ثانوي",
-    "course_py": "Python - تانية ثانوي",
-    "course_finance": "الثقافة المالية - تانية ثانوي",
+    "course_js1": "JavaScript - أولى ثانوي (42 فصل)",
+    "course_js2": "JavaScript - تانية ثانوي (54 فصل)",
+    "course_py": "Python - تانية ثانوي (25 فصل)",
+    "course_finance": "الثقافة المالية - تانية ثانوي (134 درس)",
 }
 
 
@@ -135,15 +138,18 @@ def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
 async def start_managed_browser(playwright, viewport, mobile=False):
-    """Launch a local headless Chromium browser on the hosting server."""
-    browser = await playwright.chromium.launch(
-        headless=True,
-        args=[
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-        ],
-    )
+    """Prefer branded stable Google Chrome; fall back to Playwright Chromium."""
+    launch_args = {
+        "headless": True,
+        "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    }
+    try:
+        browser = await playwright.chromium.launch(channel="chrome", **launch_args)
+        browser_name = f"Google Chrome {browser.version}"
+    except Exception as chrome_error:
+        logger.warning("Google Chrome launch failed; using bundled Chromium: %s", type(chrome_error).__name__)
+        browser = await playwright.chromium.launch(**launch_args)
+        browser_name = f"Chromium {browser.version} (fallback)"
     try:
         context_options = {
             "viewport": viewport,
@@ -157,8 +163,8 @@ async def start_managed_browser(playwright, viewport, mobile=False):
             context_options["has_touch"] = True
         context = await browser.new_context(**context_options)
         context.set_default_timeout(20000)
-        logger.info("Local Chromium browser started")
-        return browser, context, "Google Chrome (Chromium محلي)"
+        logger.info("Browser started: %s", browser_name)
+        return browser, context, browser_name
     except Exception:
         await browser.close()
         raise
@@ -784,12 +790,186 @@ async def compare_assets_as_direct_navigation(browser_context, diagnostics, limi
     return results
 
 
+MAX_DOWNLOAD_BYTES = 45 * 1024 * 1024
+MAX_DISCOVERED_FILES = 8
+DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
+
+
+def session_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📂 استكشاف ملفات الدروس", callback_data="scan_files")],
+        [
+            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
+            InlineKeyboardButton("🏠 البداية", callback_data="restart"),
+        ],
+    ])
+
+
+async def discover_downloadable_files(page):
+    """Find actual lesson attachments exposed by the currently open page."""
+    found = await page.evaluate("""() => {
+      const out = [];
+      const seen = new Set();
+      const nodes = document.querySelectorAll(
+        'a[href], iframe[src], embed[src], object[data], source[src]'
+      );
+      for (const node of nodes) {
+        const raw = node.href || node.src || node.data || node.getAttribute('href') ||
+                    node.getAttribute('src') || node.getAttribute('data') || '';
+        if (!raw) continue;
+        let url;
+        try { url = new URL(raw, document.baseURI); } catch (_) { continue; }
+        if (url.protocol !== 'https:') continue;
+        const label = (node.innerText || node.getAttribute('aria-label') ||
+                       node.getAttribute('title') || node.getAttribute('download') || '')
+                       .trim().replace(/\s+/g, ' ').slice(0, 100);
+        const downloadName = node.getAttribute('download') || '';
+        const path = url.pathname.toLowerCase();
+        const isFile = /\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(path)
+                       || Boolean(downloadName);
+        if (!isFile) continue;
+        const words = (label + ' ' + path).toLowerCase();
+        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
+        if (seen.has(url.href)) continue;
+        seen.add(url.href);
+        out.push({url: url.href, label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس'});
+      }
+      for (const entry of performance.getEntriesByType('resource')) {
+        let url;
+        try { url = new URL(entry.name, document.baseURI); } catch (_) { continue; }
+        if (url.protocol !== 'https:' || seen.has(url.href)) continue;
+        if (!/\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(url.pathname)) continue;
+        const words = url.pathname.toLowerCase();
+        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
+        seen.add(url.href);
+        out.push({url: url.href, label: url.pathname.split('/').pop() || 'ملف درس'});
+      }
+      return out;
+    }""")
+    candidates = []
+    for item in found:
+        url = item.get("url", "")
+        try:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+                continue
+            if host in {"localhost"} or host.endswith(".localhost"):
+                continue
+            try:
+                address = ipaddress.ip_address(host)
+                if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
+                    continue
+            except ValueError:
+                pass
+            candidates.append({
+                "url": url,
+                "label": str(item.get("label") or "ملف درس")[:100],
+            })
+        except Exception:
+            continue
+    return candidates[:MAX_DISCOVERED_FILES]
+
+
+def safe_download_filename(value, fallback="lesson-file"):
+    value = unquote(str(value or "")).replace("\\", "/").split("/")[-1]
+    value = re.sub(r"[^\w.() -]+", "_", value, flags=re.UNICODE).strip(" .")
+    if not value or value in {".", ".."}:
+        value = fallback
+    return value[:150]
+
+
+async def send_session_file(query, user_id, file_index):
+    session = SESSIONS.get(user_id)
+    if not session:
+        await safe_edit(query, "انتهت جلسة QUREO. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
+        return
+    items = session.get("download_items", [])
+    if file_index < 0 or file_index >= len(items):
+        await safe_edit(query, "رابط الملف لم يعد متاحًا. حدّث قائمة الملفات أولًا.", reply_markup=session_menu_keyboard())
+        return
+
+    item = items[file_index]
+    response = None
+    local_path = None
+    try:
+        response = await session["context"].request.get(item["url"], timeout=60000)
+        if not response.ok:
+            await safe_edit(query, f"تعذر تنزيل الملف: HTTP {response.status}.", reply_markup=session_menu_keyboard())
+            return
+        headers = response.headers
+        content_length = headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > MAX_DOWNLOAD_BYTES:
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+        body = await response.body()
+        if not body:
+            await safe_edit(query, "الملف وصل فارغًا؛ لم يتم إرساله.", reply_markup=session_menu_keyboard())
+            return
+        if len(body) > MAX_DOWNLOAD_BYTES:
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+
+        content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        prefix = body[:512].lstrip().lower()
+        if content_type == "text/html" or prefix.startswith((b"<!doctype html", b"<html", b"<?xml")):
+            await safe_edit(query, "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا.", reply_markup=session_menu_keyboard())
+            return
+
+        disposition = headers.get("content-disposition", "")
+        filename = None
+        match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+        if match:
+            filename = unquote(match.group(1).strip().strip('"'))
+        else:
+            match = re.search(r'filename="?([^";]+)', disposition, re.IGNORECASE)
+            if match:
+                filename = match.group(1).strip()
+        if not filename:
+            filename = urlsplit(item["url"]).path.rsplit("/", 1)[-1]
+        filename = safe_download_filename(filename, "qureo-lesson-file")
+        extension = os.path.splitext(filename)[1].lower()
+        if extension == ".pdf" and not body.startswith(b"%PDF-"):
+            await safe_edit(query, "الملف لا يحمل ترويسة PDF سليمة؛ لم أرسله.", reply_markup=session_menu_keyboard())
+            return
+        if extension in {".docx", ".pptx", ".xlsx"} and not body.startswith(b"PK"):
+            await safe_edit(query, "محتوى الملف لا يطابق نوع Office المعلن؛ لم أرسله.", reply_markup=session_menu_keyboard())
+            return
+
+        user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
+        os.makedirs(user_dir, mode=0o700, exist_ok=True)
+        suffix = os.path.splitext(filename)[1][:12]
+        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=suffix, dir=user_dir)
+        with os.fdopen(fd, "wb") as output:
+            output.write(body)
+
+        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من حجمه. جارٍ إرساله...", reply_markup=None)
+        with open(local_path, "rb") as document:
+            await query.message.reply_document(
+                document=document,
+                filename=filename,
+                caption=f"📚 ملف من QUREO\n{item.get('label', 'ملف درس')[:180]}",
+            )
+        await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
+    except Exception as exc:
+        logger.warning("Lesson file download failed: %s", type(exc).__name__)
+        await safe_edit(query, f"❌ فشل تنزيل الملف أو إرساله: {type(exc).__name__}.", reply_markup=session_menu_keyboard())
+    finally:
+        if response is not None:
+            try:
+                await response.dispose()
+            except Exception:
+                pass
+        if local_path and os.path.isfile(local_path):
+            try:
+                os.remove(local_path)
+            except OSError:
+                pass
+
+
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🚀 البداية", callback_data="restart"),
-            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
-        ],
+        [InlineKeyboardButton("🚀 العودة للبداية", callback_data="restart")],
     ])
 
 
@@ -1407,15 +1587,15 @@ async def show_courses(query, grade):
     if grade == "grade_1":
         rows = [[
             InlineKeyboardButton(
-                "⚡ JavaScript · الصف الأول",
+                "⚡ JavaScript · 42 فصل",
                 callback_data="course_js1",
             )
         ]]
     else:
         rows = [
-            [InlineKeyboardButton("⚡ JavaScript · الصف الثاني", callback_data="course_js2")],
-            [InlineKeyboardButton("🐍 Python · الصف الثاني", callback_data="course_py")],
-            [InlineKeyboardButton("💰 الثقافة المالية · SPX", callback_data="course_finance")],
+            [InlineKeyboardButton("⚡ JavaScript · 54 فصل", callback_data="course_js2")],
+            [InlineKeyboardButton("🐍 Python · 25 فصل", callback_data="course_py")],
+            [InlineKeyboardButton("💰 الثقافة المالية · 134 درس", callback_data="course_finance")],
         ]
 
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
@@ -1476,6 +1656,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "restart":
+        await close_user_session(update.effective_user.id)
         context.user_data.clear()
         await safe_edit(query, 
             "✨ *QUREO META* 🤖\n\n🏫 اختر نوع المدرسة:",
@@ -1485,6 +1666,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "back_school":
+        context.user_data.pop("school", None)
+        context.user_data.pop("grade", None)
+        context.user_data.pop("course", None)
         await safe_edit(query, 
             "اختر نوع المدرسة:",
             reply_markup=InlineKeyboardMarkup([[
@@ -1518,16 +1702,29 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("school_"):
+        if data not in SCHOOL_NAMES:
+            await safe_edit(query, "اختيار المدرسة غير صالح. ابدأ من جديد.", reply_markup=home_keyboard())
+            return
         context.user_data["school"] = data
+        context.user_data.pop("grade", None)
+        context.user_data.pop("course", None)
         await show_grade(query)
         return
 
     if data.startswith("grade_"):
+        if data not in {"grade_1", "grade_2"} or not context.user_data.get("school"):
+            await safe_edit(query, "اختيار الصف غير صالح. اختر المدرسة أولًا.", reply_markup=home_keyboard())
+            return
         context.user_data["grade"] = data
+        context.user_data.pop("course", None)
         await show_courses(query, data)
         return
 
     if data.startswith("course_"):
+        allowed_courses = {"course_js1"} if context.user_data.get("grade") == "grade_1" else {"course_js2", "course_py", "course_finance"}
+        if data not in allowed_courses or not context.user_data.get("grade"):
+            await safe_edit(query, "هذا الكورس غير متاح للصف المختار. اختر الصف والكورس من جديد.", reply_markup=home_keyboard())
+            return
         context.user_data["course"] = data
         await replace_query_with_photo(query, "courses.jpg",
             "✅ *تم اختيار الكورس*\n\n"
@@ -1536,16 +1733,59 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📚 الكورس: {COURSE_NAMES.get(data, data)}\n\n"
             "اضغط للمتابعة وتسجيل الدخول:",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔐 تسجيل الدخول إلى QUREO", callback_data="begin_login")],
-                [InlineKeyboardButton("🌐 فتح SPX", url=SPX)],
-                [InlineKeyboardButton("↩️ اختيار كورس آخر", callback_data="back_grade")],
+                [InlineKeyboardButton("🔐 تسجيل الدخول وفتح الكورس", callback_data="begin_login")],
+                [InlineKeyboardButton("↩️ تغيير الكورس", callback_data="back_grade")],
             ]),
             parse_mode="Markdown",
         )
         return
 
     if data == "begin_login":
+        if not context.user_data.get("course"):
+            await safe_edit(query, "اختر الكورس أولًا قبل تسجيل الدخول.", reply_markup=home_keyboard())
+            return
         await ask_username(query.message, context)
+        return
+
+    if data == "scan_files":
+        session = SESSIONS.get(update.effective_user.id)
+        if not session:
+            await safe_edit(query, "لا توجد جلسة QUREO مفتوحة. سجّل الدخول أولًا.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            items = await discover_downloadable_files(session["page"])
+            session["download_items"] = items
+            if not items:
+                await safe_edit(
+                    query,
+                    "لم أجد روابط ملفات دروس مباشرة في الصفحة المفتوحة حاليًا.\n"
+                    "لم أخمّن روابط أو مسارات غير موجودة. نحتاج فحص صفحة الدرس الفعلية بعد فتحها.",
+                    reply_markup=session_menu_keyboard(),
+                )
+                return
+            buttons = []
+            for index, item in enumerate(items):
+                label = item.get("label", "ملف درس").strip()[:38] or f"ملف {index + 1}"
+                buttons.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
+            buttons.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="scan_files")])
+            buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
+            await safe_edit(query, f"📂 الملفات المتاحة في الصفحة الحالية: {len(items)}\nاختر ملفًا لتنزيله وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception as exc:
+            logger.warning("Could not scan lesson links: %s", type(exc).__name__)
+            await safe_edit(query, "تعذر فحص ملفات الصفحة الحالية. حاول مرة أخرى.", reply_markup=session_menu_keyboard())
+        return
+
+    if data.startswith("download_file:"):
+        try:
+            file_index = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            await safe_edit(query, "اختيار الملف غير صالح.", reply_markup=session_menu_keyboard())
+            return
+        await send_session_file(query, update.effective_user.id, file_index)
+        return
+
+    if data == "session_home":
+        await safe_edit(query, "✅ جلسة QUREO مفتوحة. اختر الإجراء المطلوب:", reply_markup=session_menu_keyboard())
         return
 
 
@@ -1675,7 +1915,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت.\n"
                     "يمكنك متابعة الخطوات المتاحة من الأزرار بالأسفل.",
                     parse_mode="Markdown",
-                    reply_markup=main_menu_keyboard(),
+                    reply_markup=session_menu_keyboard(),
                 )
                 try:
                     await status_message.delete()
@@ -1733,14 +1973,10 @@ async def login_to_qureo(
     try:
         browser, context, browser_name = await start_managed_browser(
             playwright,
-            viewport={"width": 412, "height": 915},
+            viewport={"width": 1365, "height": 900},
             mobile=False,
         )
         page = await context.new_page()
-        try:
-            await page.set_viewport_size({"width": 412, "height": 915})
-        except Exception:
-            pass
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
 
@@ -1784,36 +2020,6 @@ async def login_to_qureo(
                     f"{str(retry_error)[:220]}"
                 )
 
-            mobile_failure_diagnostic = ""
-            if not asset_state.get("assetsReady", True):
-                mobile_failure_diagnostic = await format_page_diagnostics(page, diagnostics)
-
-                # If the mobile profile still receives HTML for JS bundles,
-                # make one clean desktop-profile attempt in the same free host.
-                # This tests whether the portal/CDN varies its response by UA
-                # or mobile hints; it does not use a proxy or bypass access rules.
-                try:
-                    await context.close()
-                    context = await browser.new_context(
-                        viewport={"width": 1365, "height": 900},
-                        locale="en-US",
-                        accept_downloads=True,
-                        java_script_enabled=True,
-                    )
-                    page = await context.new_page()
-                    diagnostics = attach_page_diagnostics(page)
-                    response = await goto_with_retry(page, entry_url, timeout_ms=45000)
-                    desktop_state = await wait_for_application_assets(
-                        page, diagnostics, settle_ms=3500
-                    )
-                    asset_state = desktop_state
-                    cache_retry_note += " تم اختبار ملف تعريف Chrome المكتبي بعد ملف Android."
-                except Exception as desktop_error:
-                    cache_retry_note += (
-                        " تعذر اختبار ملف Chrome المكتبي: "
-                        f"{type(desktop_error).__name__}: {str(desktop_error)[:180]}"
-                    )
-
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
                 direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
@@ -1831,16 +2037,13 @@ async def login_to_qureo(
                     "ok": False,
                     "reason": (
                         "وصل Chrome إلى صفحة QUREO، لكن خادم الملفات أعاد HTML "
-                        "بدل JavaScript بعد اختبار ملف Android، وتعطيل الكاش، "
-                        "ثم ملف Chrome المكتبي. هذا يثبت أن فتح المستند وحده لا يعني "
+                        "بدل JavaScript حتى بعد إعادة المحاولة مع تعطيل الكاش. هذا يثبت أن فتح المستند وحده لا يعني "
                         "أن تطبيق QUREO اكتمل تحميله. لا يمكن إصلاح جسم HTML بتغيير MIME. "
                         "يلزم مراجعة مسار استجابة ملفات الأصول من جهة الموقع أو تجربة "
                         "بيئة استضافة مختلفة مجانية إذا كان الرد مرتبطًا بعنوان IP الخاص بالاستضافة. "
                         + cache_retry_note
                         + " تفاصيل آخر فحص: "
                         + browser_diagnostic[:1250]
-                        + " | فشل ملف Android: "
-                        + mobile_failure_diagnostic[:700]
                         + " | تفاصيل المحاولة الأولى: "
                         + first_attempt_diagnostic[:400]
                         + " | فحص استجابات المتصفح: "
@@ -2057,6 +2260,8 @@ async def login_to_qureo(
                 await page.wait_for_timeout(2000)
 
         SESSIONS[user_id] = {
+            "selected_course": selected_course,
+            "download_items": [],
             "playwright": playwright,
             "browser": browser,
             "context": context,
@@ -2108,6 +2313,8 @@ async def close_user_session(user_id: int):
             except Exception:
                 pass
 
+
+    shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
 
     playwright = session.get("playwright")
     if playwright:
