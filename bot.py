@@ -2,6 +2,11 @@ import asyncio
 import logging
 import hashlib
 import os
+
+# Force direct outbound connections: do not inherit proxy settings from the host.
+for _proxy_key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    os.environ.pop(_proxy_key, None)
+
 import re
 import sqlite3
 import zipfile
@@ -41,12 +46,6 @@ ERROR_NOTIFY_INTERVAL = 60
 
 QUREO = "https://me-portal.qureo.education/login"
 SPX = "https://egy.app.spx-learning-square.com/login"
-
-ANDROID_USER_AGENT = (
-    "Mozilla/5.0 (Linux; Android 10; K) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/131.0.0.0 Mobile Safari/537.36"
-)
 
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
@@ -150,9 +149,11 @@ async def start_managed_browser(playwright, viewport, mobile=False):
             "viewport": viewport,
             "is_mobile": mobile,
             "device_scale_factor": 1,
+            "locale": "en-US",
+            "java_script_enabled": True,
+            "accept_downloads": True,
         }
         if mobile:
-            context_options["user_agent"] = ANDROID_USER_AGENT
             context_options["has_touch"] = True
         context = await browser.new_context(**context_options)
         context.set_default_timeout(20000)
@@ -656,32 +657,27 @@ async def diagnose_origin_from_python(asset_urls=None):
     except Exception as exc:
         lines.append(f"DNS ERROR: {type(exc).__name__}: {str(exc)[:140]}")
 
-    lines.append(
-        "إعداد Proxy في البيئة: "
-        + ("موجود (القيمة مخفية)" if any(
-            os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
-        ) else "غير مضبوط")
-    )
+    lines.append("اتصال الشبكة: مباشر بدون Proxy (تم تجاهل متغيرات Proxy في بيئة التشغيل).")
 
-    user_agents = (
-        ("Chrome Android", ANDROID_USER_AGENT),
-        ("Chrome Desktop", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
-    )
+    user_agents = (("Chromium default", None),)
 
     def fetch_one(url, profile, user_agent):
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": user_agent,
-                "Accept": "*/*",
-                "Cache-Control": "no-cache",
-                "Pragma": "no-cache",
-            },
-            method="GET",
-        )
+        request_headers = {
+            "Accept": "*/*",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Referer": "https://me-portal.qureo.education/login",
+            "Sec-Fetch-Dest": "script",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        if user_agent:
+            request_headers["User-Agent"] = user_agent
+        request = urllib.request.Request(url, headers=request_headers, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=15) as response:
+            # Explicit empty ProxyHandler guarantees this probe uses direct networking.
+            direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with direct_opener.open(request, timeout=15) as response:
                 body = response.read(1024 * 1024)
                 headers = response.headers
                 content_type = headers.get("Content-Type", "غير معروف")
@@ -1738,7 +1734,7 @@ async def login_to_qureo(
         browser, context, browser_name = await start_managed_browser(
             playwright,
             viewport={"width": 412, "height": 915},
-            mobile=True,
+            mobile=False,
         )
         page = await context.new_page()
         try:
