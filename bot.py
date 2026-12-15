@@ -939,10 +939,7 @@ async def send_session_file(query, user_id, file_index):
 
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🚀 البداية", callback_data="restart"),
-            InlineKeyboardButton("🧹 إنهاء الجلسة", callback_data="close_session"),
-        ],
+        [InlineKeyboardButton("🚀 العودة للبداية", callback_data="restart")],
     ])
 
 
@@ -1629,6 +1626,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "restart":
+        await close_user_session(update.effective_user.id)
         context.user_data.clear()
         await safe_edit(query, 
             "✨ *QUREO META* 🤖\n\n🏫 اختر نوع المدرسة:",
@@ -1638,6 +1636,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "back_school":
+        context.user_data.pop("school", None)
+        context.user_data.pop("grade", None)
+        context.user_data.pop("course", None)
         await safe_edit(query, 
             "اختر نوع المدرسة:",
             reply_markup=InlineKeyboardMarkup([[
@@ -1671,16 +1672,29 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("school_"):
+        if data not in SCHOOL_NAMES:
+            await safe_edit(query, "اختيار المدرسة غير صالح. ابدأ من جديد.", reply_markup=home_keyboard())
+            return
         context.user_data["school"] = data
+        context.user_data.pop("grade", None)
+        context.user_data.pop("course", None)
         await show_grade(query)
         return
 
     if data.startswith("grade_"):
+        if data not in {"grade_1", "grade_2"} or not context.user_data.get("school"):
+            await safe_edit(query, "اختيار الصف غير صالح. اختر المدرسة أولًا.", reply_markup=home_keyboard())
+            return
         context.user_data["grade"] = data
+        context.user_data.pop("course", None)
         await show_courses(query, data)
         return
 
     if data.startswith("course_"):
+        allowed_courses = {"course_js1"} if context.user_data.get("grade") == "grade_1" else {"course_js2", "course_py", "course_finance"}
+        if data not in allowed_courses or not context.user_data.get("grade"):
+            await safe_edit(query, "هذا الكورس غير متاح للصف المختار. اختر الصف والكورس من جديد.", reply_markup=home_keyboard())
+            return
         context.user_data["course"] = data
         await replace_query_with_photo(query, "courses.jpg",
             "✅ *تم اختيار الكورس*\n\n"
@@ -1689,16 +1703,59 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📚 الكورس: {COURSE_NAMES.get(data, data)}\n\n"
             "اضغط للمتابعة وتسجيل الدخول:",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔐 تسجيل الدخول إلى QUREO", callback_data="begin_login")],
-                [InlineKeyboardButton("🌐 فتح SPX", url=SPX)],
-                [InlineKeyboardButton("↩️ اختيار كورس آخر", callback_data="back_grade")],
+                [InlineKeyboardButton("🔐 تسجيل الدخول وفتح الكورس", callback_data="begin_login")],
+                [InlineKeyboardButton("↩️ تغيير الكورس", callback_data="back_grade")],
             ]),
             parse_mode="Markdown",
         )
         return
 
     if data == "begin_login":
+        if not context.user_data.get("course"):
+            await safe_edit(query, "اختر الكورس أولًا قبل تسجيل الدخول.", reply_markup=home_keyboard())
+            return
         await ask_username(query.message, context)
+        return
+
+    if data == "scan_files":
+        session = SESSIONS.get(update.effective_user.id)
+        if not session:
+            await safe_edit(query, "لا توجد جلسة QUREO مفتوحة. سجّل الدخول أولًا.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            items = await discover_downloadable_files(session["page"])
+            session["download_items"] = items
+            if not items:
+                await safe_edit(
+                    query,
+                    "لم أجد روابط ملفات دروس مباشرة في الصفحة المفتوحة حاليًا.\n"
+                    "لم أخمّن روابط أو مسارات غير موجودة. نحتاج فحص صفحة الدرس الفعلية بعد فتحها.",
+                    reply_markup=session_menu_keyboard(),
+                )
+                return
+            buttons = []
+            for index, item in enumerate(items):
+                label = item.get("label", "ملف درس").strip()[:38] or f"ملف {index + 1}"
+                buttons.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
+            buttons.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="scan_files")])
+            buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
+            await safe_edit(query, f"📂 الملفات المتاحة في الصفحة الحالية: {len(items)}\nاختر ملفًا لتنزيله وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception as exc:
+            logger.warning("Could not scan lesson links: %s", type(exc).__name__)
+            await safe_edit(query, "تعذر فحص ملفات الصفحة الحالية. حاول مرة أخرى.", reply_markup=session_menu_keyboard())
+        return
+
+    if data.startswith("download_file:"):
+        try:
+            file_index = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            await safe_edit(query, "اختيار الملف غير صالح.", reply_markup=session_menu_keyboard())
+            return
+        await send_session_file(query, update.effective_user.id, file_index)
+        return
+
+    if data == "session_home":
+        await safe_edit(query, "✅ جلسة QUREO مفتوحة. اختر الإجراء المطلوب:", reply_markup=session_menu_keyboard())
         return
 
 
@@ -1828,7 +1885,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت.\n"
                     "يمكنك متابعة الخطوات المتاحة من الأزرار بالأسفل.",
                     parse_mode="Markdown",
-                    reply_markup=main_menu_keyboard(),
+                    reply_markup=session_menu_keyboard(),
                 )
                 try:
                     await status_message.delete()
@@ -2210,6 +2267,8 @@ async def login_to_qureo(
                 await page.wait_for_timeout(2000)
 
         SESSIONS[user_id] = {
+            "selected_course": selected_course,
+            "download_items": [],
             "playwright": playwright,
             "browser": browser,
             "context": context,
