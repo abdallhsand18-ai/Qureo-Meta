@@ -880,10 +880,12 @@ def safe_download_filename(value, fallback="lesson-file"):
 
 
 async def send_session_file(query, user_id, file_index):
+    """Download a lesson attachment safely, retry transient CDN failures, and reject error pages."""
     session = SESSIONS.get(user_id)
     if not session:
         await safe_edit(query, "انتهت جلسة QUREO. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
         return
+
     items = session.get("download_items", [])
     if file_index < 0 or file_index >= len(items):
         await safe_edit(query, "رابط الملف لم يعد متاحًا. حدّث قائمة الملفات أولًا.", reply_markup=session_menu_keyboard())
@@ -892,16 +894,77 @@ async def send_session_file(query, user_id, file_index):
     item = items[file_index]
     response = None
     local_path = None
+    last_error = None
+    page = session.get("page")
+    referer = page.url if page else QUREO
+    parsed_referer = urlsplit(referer)
+    headers = {
+        "Referer": referer,
+        "Accept": "application/pdf,application/zip,application/octet-stream,application/vnd.openxmlformats-officedocument.*,image/*,audio/*,video/*,*/*;q=0.8",
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    }
+    if parsed_referer.scheme and parsed_referer.netloc:
+        headers["Origin"] = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
+
     try:
-        response = await session["context"].request.get(item["url"], timeout=60000)
-        if not response.ok:
-            await safe_edit(query, f"تعذر تنزيل الملف: HTTP {response.status}.", reply_markup=session_menu_keyboard())
+        # Retry only transient CDN/network responses. A 403/404 is usually an expired
+        # signed URL, access denial, or missing object and cannot be fixed by retrying.
+        for attempt in range(3):
+            try:
+                response = await session["context"].request.get(
+                    item["url"], headers=headers, timeout=90000
+                )
+                if response.status not in (408, 425, 429, 500, 502, 503, 504):
+                    break
+                last_error = f"HTTP {response.status}"
+                await response.dispose()
+                response = None
+            except Exception as exc:
+                last_error = type(exc).__name__
+                if attempt == 2:
+                    raise
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+
+        if response is None:
+            await safe_edit(
+                query,
+                f"تعذر الوصول إلى خادم الملفات بعد 3 محاولات. آخر نتيجة: {last_error or 'اتصال غير مستقر'}.",
+                reply_markup=session_menu_keyboard(),
+            )
             return
-        headers = response.headers
-        content_length = headers.get("content-length")
+
+        headers_out = response.headers
+        status = response.status
+        cdn_cache = headers_out.get("x-cache", "")
+        cdn_id = headers_out.get("x-amz-cf-id", "")
+        content_type = headers_out.get("content-type", "").split(";", 1)[0].strip().lower()
+
+        if not response.ok:
+            if status == 403 and (cdn_cache or cdn_id):
+                message = (
+                    "رفض CloudFront طلب الملف (HTTP 403). غالبًا الرابط المؤقت انتهت صلاحيته "
+                    "أو أن الموقع لم يمنح هذه الجلسة صلاحية تنزيله. حدّث قائمة الملفات من داخل الدرس "
+                    "ثم جرّب مرة أخرى."
+                )
+            elif status == 404:
+                message = "الملف غير موجود على خادم التوزيع (HTTP 404). قد يكون الرابط قديمًا أو تغيّر."
+            elif status in (408, 425, 429, 500, 502, 503, 504):
+                message = f"خادم الملفات/CloudFront لم يستجب بنجاح (HTTP {status}) بعد إعادة المحاولة."
+            else:
+                message = f"تعذر تنزيل الملف: HTTP {status}."
+            logger.warning(
+                "Lesson download HTTP failure: status=%s cdn=%s cache=%s",
+                status, bool(cdn_id), cdn_cache[:80]
+            )
+            await safe_edit(query, message, reply_markup=session_menu_keyboard())
+            return
+
+        content_length = headers_out.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > MAX_DOWNLOAD_BYTES:
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
+
         body = await response.body()
         if not body:
             await safe_edit(query, "الملف وصل فارغًا؛ لم يتم إرساله.", reply_markup=session_menu_keyboard())
@@ -910,13 +973,27 @@ async def send_session_file(query, user_id, file_index):
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
 
-        content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        prefix = body[:512].lstrip().lower()
-        if content_type == "text/html" or prefix.startswith((b"<!doctype html", b"<html", b"<?xml")):
-            await safe_edit(query, "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا.", reply_markup=session_menu_keyboard())
+        prefix = body[:1024].lstrip().lower()
+        if content_type in {"text/html", "application/xhtml+xml"} or prefix.startswith(
+            (b"<!doctype html", b"<html", b"<?xml")
+        ):
+            # CloudFront request IDs are useful for the platform operator, but never expose
+            # signed query strings or credentials from the requested URL.
+            logger.warning(
+                "CDN returned HTML instead of attachment: status=%s type=%s cache=%s request_id=%s",
+                status, content_type, cdn_cache[:80], cdn_id[:80]
+            )
+            if cdn_id or cdn_cache:
+                message = (
+                    "CloudFront أعاد صفحة HTML بدل الملف المطلوب (HTTP 200 لا يعني أن الملف سليم). "
+                    "لم أرسل محتوى تالفًا. المشكلة في استجابة رابط الملف أو صلاحية الوصول إليه من الموقع."
+                )
+            else:
+                message = "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا."
+            await safe_edit(query, message, reply_markup=session_menu_keyboard())
             return
 
-        disposition = headers.get("content-disposition", "")
+        disposition = headers_out.get("content-disposition", "")
         filename = None
         match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
         if match:
@@ -926,24 +1003,37 @@ async def send_session_file(query, user_id, file_index):
             if match:
                 filename = match.group(1).strip()
         if not filename:
-            filename = urlsplit(item["url"]).path.rsplit("/", 1)[-1]
+            filename = urlsplit(response.url or item["url"]).path.rsplit("/", 1)[-1]
         filename = safe_download_filename(filename, "qureo-lesson-file")
         extension = os.path.splitext(filename)[1].lower()
-        if extension == ".pdf" and not body.startswith(b"%PDF-"):
-            await safe_edit(query, "الملف لا يحمل ترويسة PDF سليمة؛ لم أرسله.", reply_markup=session_menu_keyboard())
-            return
-        if extension in {".docx", ".pptx", ".xlsx"} and not body.startswith(b"PK"):
-            await safe_edit(query, "محتوى الملف لا يطابق نوع Office المعلن؛ لم أرسله.", reply_markup=session_menu_keyboard())
+
+        signatures = {
+            ".pdf": body.startswith(b"%PDF-"),
+            ".zip": body.startswith(b"PK\x03\x04") or body.startswith(b"PK\x05\x06"),
+            ".docx": body.startswith(b"PK"),
+            ".pptx": body.startswith(b"PK"),
+            ".xlsx": body.startswith(b"PK"),
+            ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+            ".jpg": body.startswith(b"\xff\xd8\xff"),
+            ".jpeg": body.startswith(b"\xff\xd8\xff"),
+            ".gif": body.startswith((b"GIF87a", b"GIF89a")),
+        }
+        if extension in signatures and not signatures[extension]:
+            await safe_edit(
+                query,
+                f"المحتوى الذي أعاده الخادم لا يطابق امتداد الملف {extension}؛ تم إيقاف الإرسال لحمايتك من ملف تالف.",
+                reply_markup=session_menu_keyboard(),
+            )
             return
 
         user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
         os.makedirs(user_dir, mode=0o700, exist_ok=True)
-        suffix = os.path.splitext(filename)[1][:12]
+        suffix = extension[:12]
         fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=suffix, dir=user_dir)
         with os.fdopen(fd, "wb") as output:
             output.write(body)
 
-        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من حجمه. جارٍ إرساله...", reply_markup=None)
+        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من محتواه. جارٍ إرساله...", reply_markup=None)
         with open(local_path, "rb") as document:
             await query.message.reply_document(
                 document=document,
@@ -951,9 +1041,14 @@ async def send_session_file(query, user_id, file_index):
                 caption=f"📚 ملف من QUREO\n{item.get('label', 'ملف درس')[:180]}",
             )
         await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
+
     except Exception as exc:
         logger.warning("Lesson file download failed: %s", type(exc).__name__)
-        await safe_edit(query, f"❌ فشل تنزيل الملف أو إرساله: {type(exc).__name__}.", reply_markup=session_menu_keyboard())
+        await safe_edit(
+            query,
+            f"❌ تعذر تنزيل الملف بسبب خطأ اتصال: {type(exc).__name__}. جرّب تحديث القائمة ثم أعد المحاولة.",
+            reply_markup=session_menu_keyboard(),
+        )
     finally:
         if response is not None:
             try:
