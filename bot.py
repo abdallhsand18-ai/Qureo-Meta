@@ -1213,8 +1213,8 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 + "\n".join(direct_asset_checks[:2])[:850] + "\n"
                 + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
                 f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n"
-                + "\\nفحص تحميل الملفات بطلب HTTP مباشر من نفس الاستضافة:\\n"
-                + origin_diagnostic[:1250] + "\\n"
+                + "\nفحص تحميل الملفات بطلب HTTP مباشر من نفس الاستضافة:\n"
+                + origin_diagnostic[:1250] + "\n"
                 + ("✅ الصفحة وملفات JavaScript لم يظهر بها خطأ MIME واضح."
                    if isinstance(status, int) and status < 400 and asset_state.get("assetsReady", False)
                    else "⚠️ راجع تفاصيل MIME وأخطاء Console؛ HTTP 200 وحده لا يثبت تحميل JavaScript.")
