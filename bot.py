@@ -910,6 +910,12 @@ async def send_session_file(query, user_id, file_index):
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
 
+        content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        prefix = body[:512].lstrip().lower()
+        if content_type == "text/html" or prefix.startswith((b"<!doctype html", b"<html", b"<?xml")):
+            await safe_edit(query, "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا.", reply_markup=session_menu_keyboard())
+            return
+
         disposition = headers.get("content-disposition", "")
         filename = None
         match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
@@ -922,6 +928,13 @@ async def send_session_file(query, user_id, file_index):
         if not filename:
             filename = urlsplit(item["url"]).path.rsplit("/", 1)[-1]
         filename = safe_download_filename(filename, "qureo-lesson-file")
+        extension = os.path.splitext(filename)[1].lower()
+        if extension == ".pdf" and not body.startswith(b"%PDF-"):
+            await safe_edit(query, "الملف لا يحمل ترويسة PDF سليمة؛ لم أرسله.", reply_markup=session_menu_keyboard())
+            return
+        if extension in {".docx", ".pptx", ".xlsx"} and not body.startswith(b"PK"):
+            await safe_edit(query, "محتوى الملف لا يطابق نوع Office المعلن؛ لم أرسله.", reply_markup=session_menu_keyboard())
+            return
 
         user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
         os.makedirs(user_dir, mode=0o700, exist_ok=True)
