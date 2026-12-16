@@ -2196,17 +2196,41 @@ def gemini_text(prompt: str, max_tokens: int = 1600, api_key: str | None = None)
         raise RuntimeError("مفتاح Gemini النصي غير مضبوط في إعدادات الاستضافة.")
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                "generationConfig": {"temperature": 0.25, "maxOutputTokens": max_tokens}}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    request = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-    with urllib.request.urlopen(request, timeout=120) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    candidates = data.get("candidates") or []
-    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
-    answer = "\n".join(p.get("text", "") for p in parts if p.get("text"))
-    if not answer.strip():
-        raise RuntimeError("Gemini لم يُرجع نصًا.")
-    return answer[:11000]
+    fallback_models = [
+        item.strip() for item in os.getenv(
+            "GEMINI_TEXT_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-4-hydrogen"
+        ).split(",") if item.strip()
+    ]
+    models = list(dict.fromkeys([GEMINI_MODEL] + fallback_models))
+    failures = []
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        request = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            candidates = data.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+            answer = "\\n".join(p.get("text", "") for p in parts if p.get("text"))
+            if not answer.strip():
+                raise RuntimeError(f"النموذج {model} لم يُرجع نصًا.")
+            if model != GEMINI_MODEL:
+                logger.warning("Gemini text fallback succeeded with model %s", model)
+            return answer[:11000]
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:700]
+            except Exception:
+                detail = str(exc)
+            failures.append(f"{model}: HTTP {exc.code} - {detail}")
+            logger.warning("Gemini text model %s failed with HTTP %s: %s", model, exc.code, detail)
+            if exc.code not in (400, 401, 403, 404, 429, 500, 502, 503, 504):
+                break
+        except Exception as exc:
+            failures.append(f"{model}: {type(exc).__name__}: {str(exc)[:350]}")
+            logger.warning("Gemini text model %s failed: %s: %s", model, type(exc).__name__, str(exc)[:350])
+    raise RuntimeError("فشلت جميع نماذج Gemini النصية. " + " | ".join(failures)[:2600])
 
 
 
