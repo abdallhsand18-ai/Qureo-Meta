@@ -2002,7 +2002,8 @@ def main_menu_keyboard():
             InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
             InlineKeyboardButton("🛡️ عضويتي", callback_data="subscription_status"),
         ],
-        [InlineKeyboardButton("🎧 خدمة العملاء والدعم", callback_data="support_start")],
+        [InlineKeyboardButton("🛠️ الدعم الفني لمشاكل البوت", callback_data="support_technical_start")],
+        [InlineKeyboardButton("💬 خدمة العملاء والاستفسارات", callback_data="support_customer_start")],
         [InlineKeyboardButton("✍️ اكتب لنا رأيك في البوت", callback_data="feedback_start")],
         [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="roadmap_view")],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
@@ -2058,6 +2059,10 @@ def db_connect():
         id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,username TEXT NOT NULL DEFAULT '',
         message TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',
         admin_reply TEXT NOT NULL DEFAULT '',replied_at TEXT NOT NULL DEFAULT '')""")
+    try:
+        connection.execute("ALTER TABLE support_tickets ADD COLUMN category TEXT NOT NULL DEFAULT 'customers'")
+    except sqlite3.OperationalError:
+        pass
     connection.execute("""CREATE TABLE IF NOT EXISTS ai_employees (
         employee_key TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)""")
     connection.execute("""CREATE TABLE IF NOT EXISTS employee_tasks (
@@ -3707,10 +3712,42 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if data == "support_start":
-        context.user_data["support_step"]="message"
-        await safe_edit(query,"🎧 خدمة العملاء والدعم الفني\n\nاكتب استفسارك أو صف المشكلة بالتفصيل، وسيصل طلبك للإدارة. هنرد عليك هنا في نفس المحادثة.\n\nللإلغاء اضغط الزر بالأسفل.",
+    if data in ("support_technical_start", "support_customer_start", "support_start"):
+        category = "technical" if data == "support_technical_start" else "customers"
+        context.user_data["support_step"] = "message"
+        context.user_data["support_category"] = category
+        title = "الدعم الفني لمشاكل البوت" if category == "technical" else "خدمة العملاء والاستفسارات"
+        await safe_edit(query, f"📩 {title}\n\nاكتب المشكلة أو الاستفسار بالتفصيل. المساعد الذكي هيحاول يساعدك فورًا، ولو احتجت تدخل بشري هنحوّل الطلب للإدارة.\n\nللإلغاء اضغط الزر بالأسفل.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء",callback_data="support_cancel")]]))
+        return
+    if data.startswith("support_resolved:"):
+        ticket_id = int(data.split(":",1)[1])
+        with db_connect() as con:
+            con.execute("UPDATE support_tickets SET status='resolved' WHERE id=? AND user_id=?",(ticket_id,update.effective_user.id))
+        await safe_edit(query,"✅ سعيدين إن المشكلة اتحلت. لو احتجت مساعدة تانية ابعتلنا في أي وقت.",reply_markup=main_menu_keyboard())
+        return
+    if data.startswith("support_escalate:"):
+        ticket_id = int(data.split(":",1)[1])
+        with db_connect() as con:
+            row = con.execute("SELECT user_id,username,message,category FROM support_tickets WHERE id=?",(ticket_id,)).fetchone()
+            if row and row[0] == update.effective_user.id:
+                con.execute("UPDATE support_tickets SET status='open' WHERE id=?",(ticket_id,))
+        if not row or row[0] != update.effective_user.id:
+            await safe_edit(query,"الطلب غير موجود.",reply_markup=main_menu_keyboard()); return
+        category_label = "دعم فني" if row[3] == "technical" else "خدمة عملاء"
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text=f"🚨 طلب يحتاج تدخل موظف · #{ticket_id}\nالنوع: {category_label}\nالعميل: {row[1]} · ID: {row[0]}\n\n{row[2][:2500]}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 فتح الطلب والرد",callback_data=f"admin_support_view:{ticket_id}")]]))
+            await safe_edit(query,"📨 تم تحويل طلبك للإدارة، وهنرد عليك هنا بمجرد مراجعته.",reply_markup=main_menu_keyboard())
+        except Exception as exc:
+            logger.warning("Support escalation notification failed: %s",type(exc).__name__)
+            await safe_edit(query,"⚠️ تعذر إخطار الإدارة الآن. احتفظ برقم الطلب وحاول مرة أخرى لاحقًا.",reply_markup=main_menu_keyboard())
+        return
+    if data == "support_cancel":
+        context.user_data.pop("support_step",None)
+        context.user_data.pop("support_category",None)
+        await safe_edit(query,"تم إلغاء طلب الدعم.",reply_markup=main_menu_keyboard())
         return
     if data == "support_cancel":
         context.user_data.pop("support_step",None)
@@ -4159,19 +4196,48 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if len(body)<3 or len(body)>3000:
             await message.reply_text("اكتب تفاصيل من 3 إلى 3000 حرف، أو أرسل /cancel للإلغاء."); return
         user=update.effective_user
+        category=context.user_data.get("support_category","customers")
+        employee_key="support" if category=="technical" else "customers"
+        category_label="الدعم الفني لمشاكل البوت" if category=="technical" else "خدمة العملاء"
         with db_connect() as con:
-            cur=con.execute("INSERT INTO support_tickets(user_id,username,message,created_at,status) VALUES(?,?,?,?, 'open')",(user_id,user.full_name[:150],body,datetime.now(timezone.utc).isoformat()))
+            cur=con.execute("INSERT INTO support_tickets(user_id,username,message,created_at,status,category) VALUES(?,?,?,?, 'processing',?)",
+                (user_id,user.full_name[:150],body,datetime.now(timezone.utc).isoformat(),category))
             ticket_id=cur.lastrowid
         context.user_data.pop("support_step",None)
-        await message.reply_text(f"✅ استلمنا طلبك رقم #{ticket_id}. فريق خدمة العملاء هيراجعه ويرد عليك هنا.",reply_markup=main_menu_keyboard())
+        context.user_data.pop("support_category",None)
+        await message.reply_text(f"⏳ استلمنا طلبك رقم #{ticket_id}. المساعد المختص بيراجع رسالتك دلوقتي...")
         try:
-            display=f"🎧 طلب خدمة عملاء جديد #{ticket_id}\n👤 {user.full_name}\n🆔 ID: {user_id}"
-            if user.username: display+=f"\n📨 @{user.username}"
-            await context.bot.send_message(chat_id=ADMIN_ID,text=display,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 فتح الطلب والرد",callback_data=f"admin_support_view:{ticket_id}")]]))
-            await context.bot.send_message(chat_id=ADMIN_ID,text="📝 تفاصيل الطلب:\n"+body[:3000])
+            if not employee_enabled(employee_key):
+                raise RuntimeError(f"الموظف {employee_key} متوقف من لوحة الإدارة")
+            staff_name, staff_role=EMPLOYEE_MAP[employee_key]
+            if category=="technical":
+                instruction=("أنت موظف الدعم الفني في Qureo Meta. حلل أعطال البوت وتجربة الاستخدام فقط. "
+                    "اطلب نص رسالة الخطأ أو وصف الخطوات عند نقص التفاصيل. لا تدّع أنك أصلحت الخادم أو فحصت سجلات غير متاحة. "
+                    "قدّم خطوات آمنة قصيرة، وإذا كان العطل يحتاج صلاحيات الإدارة فقل ذلك بوضوح.")
+            else:
+                instruction=("أنت موظف خدمة العملاء في Qureo Meta. أجب عن استفسارات المستخدمين بأدب وبالعربية المصرية الواضحة. "
+                    "اشرح خدمات البوت المتاحة فقط، ولا تعد بميزة غير موجودة أو نتيجة غير مضمونة. "
+                    "إذا كان السؤال متعلقًا بحساب أو مشكلة تحتاج فحصًا إداريًا فاطلب تحويله لموظف.")
+            prompt=f"{instruction}\n\nرسالة العميل:\n{body}\n\nأجب مباشرة وباختصار، واذكر بوضوح إذا لم تكن متأكدًا."
+            answer=await asyncio.to_thread(gemini_text,prompt,1200,GEMINI_TASKS_API_KEY)
+            with db_connect() as con:
+                con.execute("UPDATE support_tickets SET status='ai_answered',admin_reply=?,replied_at=? WHERE id=?",
+                    (answer,datetime.now(timezone.utc).isoformat(),ticket_id))
+            await message.reply_text(f"🤖 رد {staff_name} على طلبك #{ticket_id}:\n\n{answer}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ المشكلة اتحلت",callback_data=f"support_resolved:{ticket_id}")],
+                    [InlineKeyboardButton("👨‍💻 حوّلني لموظف",callback_data=f"support_escalate:{ticket_id}")]]))
+            audit("support_ai_answered",f"ticket_id={ticket_id}; employee={employee_key}",user_id)
         except Exception as exc:
-            logger.warning("Support ticket notification failed: %s",type(exc).__name__)
-        audit("support_ticket_created",f"ticket_id={ticket_id}; user_id={user_id}",user_id); return
+            logger.warning("AI support reply failed ticket=%s: %s: %s",ticket_id,type(exc).__name__,redact_diagnostic_text(str(exc))[:500])
+            await message.reply_text("⚠️ المساعد الآلي مش قادر يرد حاليًا. تم تسجيل طلبك لتحويله للإدارة.")
+            try:
+                await context.bot.send_message(chat_id=ADMIN_ID,
+                    text=f"🚨 طلب دعم يحتاج تدخل بشري #{ticket_id}\nالنوع: {category_label}\nالعميل: {user.full_name} · ID: {user_id}\n\n{body[:2500]}\n\nسبب تعذر الرد الآلي: {type(exc).__name__}",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 فتح الطلب والرد",callback_data=f"admin_support_view:{ticket_id}")]]))
+            except Exception as notify_exc:
+                logger.warning("Support admin escalation failed: %s",type(notify_exc).__name__)
+        audit("support_ticket_created",f"ticket_id={ticket_id}; category={category}",user_id); return
 
     if context.user_data.get("feedback_step") == "message":
         feedback = (message.text or "").strip()
@@ -4909,7 +4975,7 @@ def main():
             await ask_channel_subscription(update.effective_message)
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
-                    "feedback_step", "support_step", "admin_support_reply_id",
+                    "feedback_step", "support_step", "support_category", "admin_support_reply_id",
                     "owner_assistant", "assistant_history", "employee_task_step",
                     "employee_task_auto", "admin_image_prompt"):
             context.user_data.pop(key, None)
