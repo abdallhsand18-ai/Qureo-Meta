@@ -2331,6 +2331,7 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("admin_action", None)
     context.user_data.pop("owner_assistant", None)
     context.user_data.pop("assistant_history", None)
+    context.user_data.pop("employee_task_step", None)
     await send_brand_photo(
         update.effective_message,
         "brand_sheet.jpg",
@@ -2427,10 +2428,25 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         txt, kb = employee_tasks_page(page)
         await safe_edit(query, txt, reply_markup=kb)
 
-    elif data == "admin_employees":
-        buttons = [[InlineKeyboardButton(f"{'🟢' if employee_enabled(k) else '🔴'} {n}", callback_data=f"admin_employee_toggle:{k}")] for k,n,_ in AI_EMPLOYEES]
+    if data == "admin_employees":
+        buttons = []
+        for k, n, _ in AI_EMPLOYEES:
+            status = "🟢" if employee_enabled(k) else "🔴"
+            buttons.append([
+                InlineKeyboardButton(f"{status} {n}", callback_data=f"admin_employee_toggle:{k}"),
+                InlineKeyboardButton("📨 تكليف", callback_data=f"admin_employee_assign:{k}"),
+            ])
         buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
         await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data.startswith("admin_employee_assign:"):
+        key = data.split(":",1)[1]
+        if key not in EMPLOYEE_MAP or not employee_enabled(key):
+            await safe_edit(query, "هذا الموظف غير متاح حاليًا. فعّله أولًا من القائمة.", reply_markup=admin_keyboard())
+            return
+        context.user_data["employee_task_step"] = key
+        name = EMPLOYEE_MAP[key][0]
+        await safe_edit(query, f"📨 اكتب المهمة التي تريد تكليف {name} بها.\n\nاكتب /cancel للإلغاء.")
 
     elif data.startswith("admin_employee_toggle:"):
         key = data.split(":",1)[1]
@@ -2441,9 +2457,15 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             con.execute("UPDATE ai_employees SET enabled=?,updated_at=? WHERE employee_key=?",
                 (int(enabled),datetime.now(timezone.utc).isoformat(),key))
         audit("employee_toggle",f"{key}={enabled}",update.effective_user.id)
-        buttons = [[InlineKeyboardButton(f"{'🟢' if employee_enabled(k) else '🔴'} {n}",callback_data=f"admin_employee_toggle:{k}")] for k,n,_ in AI_EMPLOYEES]
-        buttons.append([InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")])
-        await safe_edit(query,employee_board(),reply_markup=InlineKeyboardMarkup(buttons))
+        buttons = []
+        for k, n, _ in AI_EMPLOYEES:
+            status = "🟢" if employee_enabled(k) else "🔴"
+            buttons.append([
+                InlineKeyboardButton(f"{status} {n}", callback_data=f"admin_employee_toggle:{k}"),
+                InlineKeyboardButton("📨 تكليف", callback_data=f"admin_employee_assign:{k}"),
+            ])
+        buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
+        await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
 
     elif data.startswith("admin_feedback:"):
         try: page=max(0,int(data.split(":",1)[1]))
@@ -3560,6 +3582,22 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if context.user_data.get("owner_assistant") and is_admin(update):
         await owner_assistant_reply(message,context,user_id)
         return
+    employee_key = context.user_data.get("employee_task_step")
+    if employee_key:
+        if not is_admin(update):
+            context.user_data.pop("employee_task_step", None)
+            return
+        task_text = (message.text or "").strip()
+        if task_text.casefold() in ("/cancel", "إلغاء"):
+            context.user_data.pop("employee_task_step", None)
+            await message.reply_text("تم إلغاء تكليف الموظف.", reply_markup=admin_keyboard())
+            return
+        if len(task_text) < 5 or len(task_text) > 1600:
+            await message.reply_text("اكتب مهمة واضحة من 5 إلى 1600 حرف، أو /cancel للإلغاء.")
+            return
+        context.user_data.pop("employee_task_step", None)
+        await assign_employee_task(employee_key, task_text, user_id, message, context)
+        return
     admin_action = context.user_data.get("admin_action")
     if admin_action:
         if not is_admin(update):
@@ -4196,7 +4234,7 @@ def main():
             await ask_channel_subscription(update.effective_message)
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
-                    "feedback_step", "owner_assistant", "assistant_history"):
+                    "feedback_step", "owner_assistant", "assistant_history", "employee_task_step"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
             "╭━━ ✦ QUREO META ✦ ━━╮\n"
