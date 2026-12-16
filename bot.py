@@ -2002,6 +2002,7 @@ def main_menu_keyboard():
             InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
             InlineKeyboardButton("🛡️ عضويتي", callback_data="subscription_status"),
         ],
+        [InlineKeyboardButton("🎧 خدمة العملاء والدعم", callback_data="support_start")],
         [InlineKeyboardButton("✍️ اكتب لنا رأيك في البوت", callback_data="feedback_start")],
         [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="roadmap_view")],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
@@ -2053,6 +2054,10 @@ def db_connect():
     connection.execute("""CREATE TABLE IF NOT EXISTS user_feedback (
         id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,message TEXT NOT NULL,
         created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new')""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS support_tickets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,username TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',
+        admin_reply TEXT NOT NULL DEFAULT '',replied_at TEXT NOT NULL DEFAULT '')""")
     connection.execute("""CREATE TABLE IF NOT EXISTS ai_employees (
         employee_key TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)""")
     connection.execute("""CREATE TABLE IF NOT EXISTS employee_tasks (
@@ -2547,7 +2552,25 @@ async def owner_assistant_reply(message, context, user_id):
     except Exception as exc:
         await notify_admin_diagnostic(context.bot, "المساعد الشخصي", exc,
             state="تعذر الحصول على رد من Gemini", category_key=f"assistant:{type(exc).__name__}")
-        await message.reply_text("تعذر تشغيل المساعد. راجع إعداد GEMINI_API_KEY وحصة Gemini؛ تم تسجيل الخطأ.")
+        await message.reply_text("⚠️ تعذر تشغيل المساعد بعد محاولة الاتصال بـ Gemini. تم إرسال تفاصيل الخطأ الفنية للإدارة. جرّب مرة أخرى بعد قليل.")
+
+
+def support_tickets_page(page=0):
+    with db_connect() as con:
+        rows=con.execute("SELECT id,user_id,username,message,created_at,status FROM support_tickets ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,id DESC LIMIT 5 OFFSET ?",(page*5,)).fetchall()
+        total=con.execute("SELECT COUNT(*) FROM support_tickets").fetchone()[0]
+    lines=["🎧 طلبات خدمة العملاء","━━━━━━━━━━━━━━━━━━"]; buttons=[]
+    for tid,uid,username,body,created,status in rows:
+        state="🟠 مفتوح" if status=="open" else "✅ تم الرد"
+        lines.append(f"#{tid} · {state}\n👤 {username or 'بدون اسم'} · ID: {uid}\n{body[:500]}")
+        buttons.append([InlineKeyboardButton(f"💬 فتح الطلب #{tid}",callback_data=f"admin_support_view:{tid}")])
+    if not rows: lines.append("لا توجد طلبات دعم حتى الآن.")
+    nav=[]
+    if page>0: nav.append(InlineKeyboardButton("⬅️ السابق",callback_data=f"admin_support:{page-1}"))
+    if (page+1)*5<total: nav.append(InlineKeyboardButton("التالي ➡️",callback_data=f"admin_support:{page+1}"))
+    if nav: buttons.append(nav)
+    buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة",callback_data="admin_home")])
+    return "\n\n".join(lines),InlineKeyboardMarkup(buttons)
 
 
 def feedback_page(page=0):
@@ -2614,6 +2637,7 @@ def admin_keyboard():
          InlineKeyboardButton("📋 سجل المهام", callback_data="admin_tasks:0")],
         [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant"),
          InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
+        [InlineKeyboardButton("🎧 طلبات خدمة العملاء", callback_data="admin_support:0")],
         [InlineKeyboardButton("📣 موظف القناة والتسويق", callback_data="admin_channel")],
         [InlineKeyboardButton("🎨 إنشاء صورة بالذكاء الاصطناعي", callback_data="admin_image_generate")],
         [InlineKeyboardButton("🚀 خطة التطوير", callback_data="admin_roadmap"),
@@ -2695,6 +2719,32 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data.startswith("admin_support:"):
+        page=max(0,int(data.split(":",1)[1]))
+        txt,markup=support_tickets_page(page)
+        await safe_edit(query,txt,reply_markup=markup); return
+    if data.startswith("admin_support_view:"):
+        ticket_id=int(data.split(":",1)[1])
+        with db_connect() as con:
+            row=con.execute("SELECT user_id,username,message,created_at,status,admin_reply FROM support_tickets WHERE id=?",(ticket_id,)).fetchone()
+        if not row:
+            await safe_edit(query,"طلب الدعم غير موجود.",reply_markup=admin_keyboard()); return
+        uid,username,body,created,status,prior_reply=row
+        txt=f"🎧 طلب دعم #{ticket_id}\n👤 {username or 'بدون اسم'} · ID: {uid}\n📅 {created}\nالحالة: {status}\n\n📝 رسالة العميل:\n{body[:2200]}"
+        if prior_reply: txt+=f"\n\n↩️ آخر رد:\n{prior_reply[:1200]}"
+        await safe_edit(query,txt,reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("✉️ الرد على العميل",callback_data=f"admin_support_reply:{ticket_id}")],
+            [InlineKeyboardButton("⬅️ قائمة الطلبات",callback_data="admin_support:0")],
+            [InlineKeyboardButton("↩️ لوحة الإدارة",callback_data="admin_home")]])); return
+    if data.startswith("admin_support_reply:"):
+        ticket_id=int(data.split(":",1)[1])
+        with db_connect() as con:
+            exists=con.execute("SELECT 1 FROM support_tickets WHERE id=?",(ticket_id,)).fetchone()
+        if not exists:
+            await safe_edit(query,"طلب الدعم غير موجود.",reply_markup=admin_keyboard()); return
+        context.user_data["admin_support_reply_id"]=ticket_id
+        await safe_edit(query,f"✉️ اكتب ردك على طلب الدعم #{ticket_id}. سيصل الرد للعميل مباشرة.\nللإلغاء أرسل /cancel."); return
 
     if data == "admin_image_generate":
         if not is_owner(update):
@@ -3633,6 +3683,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if data == "support_start":
+        context.user_data["support_step"]="message"
+        await safe_edit(query,"🎧 خدمة العملاء والدعم الفني\n\nاكتب استفسارك أو صف المشكلة بالتفصيل، وسيصل طلبك للإدارة. هنرد عليك هنا في نفس المحادثة.\n\nللإلغاء اضغط الزر بالأسفل.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء",callback_data="support_cancel")]]))
+        return
+    if data == "support_cancel":
+        context.user_data.pop("support_step",None)
+        await safe_edit(query,"تم إلغاء طلب الدعم.",reply_markup=main_menu_keyboard())
+        return
     if data == "feedback_start":
         context.user_data["feedback_step"]="message"
         await safe_edit(query,"✍️ اكتب رأيك أو اقتراحك أو المشكلة التي واجهتك. ستصل رسالتك إلى الإدارة.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء",callback_data="feedback_cancel")]]))
@@ -4050,6 +4109,45 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not await is_channel_subscribed(context.bot, user_id):
         await ask_channel_subscription(message)
         return
+
+    if context.user_data.get("admin_support_reply_id") and is_admin(update):
+        ticket_id=int(context.user_data["admin_support_reply_id"]); reply_text=(message.text or "").strip()
+        if reply_text.casefold() in ("/cancel","إلغاء"):
+            context.user_data.pop("admin_support_reply_id",None)
+            await message.reply_text("تم إلغاء الرد.",reply_markup=admin_keyboard()); return
+        if len(reply_text)<2 or len(reply_text)>3500:
+            await message.reply_text("اكتب ردًا من حرفين إلى 3500 حرف، أو /cancel للإلغاء."); return
+        with db_connect() as con:
+            ticket=con.execute("SELECT user_id FROM support_tickets WHERE id=?",(ticket_id,)).fetchone()
+            if ticket: con.execute("UPDATE support_tickets SET status='answered',admin_reply=?,replied_at=? WHERE id=?",(reply_text,datetime.now(timezone.utc).isoformat(),ticket_id))
+        context.user_data.pop("admin_support_reply_id",None)
+        if not ticket:
+            await message.reply_text("طلب الدعم لم يعد موجودًا.",reply_markup=admin_keyboard()); return
+        try:
+            await context.bot.send_message(chat_id=ticket[0],text=f"📩 رد خدمة العملاء على طلبك #{ticket_id}:\n\n{reply_text}\n\nلو احتجت مساعدة إضافية، ابعت طلبًا جديدًا من زر خدمة العملاء.")
+            await message.reply_text(f"✅ تم إرسال ردك للعميل في الطلب #{ticket_id}.",reply_markup=admin_keyboard())
+        except Exception as exc:
+            logger.warning("Support reply delivery failed for ticket %s: %s",ticket_id,type(exc).__name__)
+            await message.reply_text("⚠️ تم حفظ الرد، لكن تعذر إرساله للعميل.")
+        return
+    if context.user_data.get("support_step") == "message":
+        body=(message.text or "").strip()
+        if len(body)<3 or len(body)>3000:
+            await message.reply_text("اكتب تفاصيل من 3 إلى 3000 حرف، أو أرسل /cancel للإلغاء."); return
+        user=update.effective_user
+        with db_connect() as con:
+            cur=con.execute("INSERT INTO support_tickets(user_id,username,message,created_at,status) VALUES(?,?,?,?, 'open')",(user_id,user.full_name[:150],body,datetime.now(timezone.utc).isoformat()))
+            ticket_id=cur.lastrowid
+        context.user_data.pop("support_step",None)
+        await message.reply_text(f"✅ استلمنا طلبك رقم #{ticket_id}. فريق خدمة العملاء هيراجعه ويرد عليك هنا.",reply_markup=main_menu_keyboard())
+        try:
+            display=f"🎧 طلب خدمة عملاء جديد #{ticket_id}\n👤 {user.full_name}\n🆔 ID: {user_id}"
+            if user.username: display+=f"\n📨 @{user.username}"
+            await context.bot.send_message(chat_id=ADMIN_ID,text=display,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 فتح الطلب والرد",callback_data=f"admin_support_view:{ticket_id}")]]))
+            await context.bot.send_message(chat_id=ADMIN_ID,text="📝 تفاصيل الطلب:\n"+body[:3000])
+        except Exception as exc:
+            logger.warning("Support ticket notification failed: %s",type(exc).__name__)
+        audit("support_ticket_created",f"ticket_id={ticket_id}; user_id={user_id}",user_id); return
 
     if context.user_data.get("feedback_step") == "message":
         feedback = (message.text or "").strip()
@@ -4787,7 +4885,8 @@ def main():
             await ask_channel_subscription(update.effective_message)
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
-                    "feedback_step", "owner_assistant", "assistant_history", "employee_task_step",
+                    "feedback_step", "support_step", "admin_support_reply_id",
+                    "owner_assistant", "assistant_history", "employee_task_step",
                     "employee_task_auto", "admin_image_prompt"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
