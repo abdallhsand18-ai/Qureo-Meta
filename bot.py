@@ -844,6 +844,8 @@ def session_files_keyboard(items):
 
 def session_menu_keyboard():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 لوحة التقدم الحقيقي", callback_data="qassist_progress")],
+        [InlineKeyboardButton("🤖 مساعد المنصة وفحص الدروس", callback_data="qassist_home")],
         [InlineKeyboardButton("📥 البحث عن ملفات الدروس وتحميلها", callback_data="scan_files")],
         [
             InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
@@ -854,6 +856,57 @@ def session_menu_keyboard():
 
 
 
+def render_verified_progress(percent=None, detail="لم تعرض المنصة مؤشر تقدم قابلًا للتحقق."):
+    """Render a compact Telegram progress card; only use values read from the platform."""
+    if percent is None:
+        bar = "░" * 16
+        value = "غير متاح"
+    else:
+        percent = max(0, min(100, int(percent)))
+        filled = round(percent / 100 * 16)
+        bar = "█" * filled + "░" * (16 - filled)
+        value = f"{percent}%"
+    return (
+        "╭━━━━━━━━━━━━━━━━━━━━╮\\n"
+        "       📊 *تقدمك الدراسي*\\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\\n\\n"
+        f"`{bar}`  *{value}*\\n\\n"
+        f"🧾 {detail}\\n\\n"
+        "🔐 النسبة لا تُحسب من عدد ضغطات الأزرار؛ تظهر فقط عندما توفر المنصة قيمة تقدم فعلية."
+    )
+
+
+async def read_platform_progress(page):
+    """Read explicit progress indicators exposed by the currently open page; never infer completion."""
+    return await page.evaluate("""() => {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      };
+      const candidates = [];
+      for (const el of document.querySelectorAll('[role="progressbar"], progress, [aria-valuenow]')) {
+        if (!visible(el)) continue;
+        const raw = el.getAttribute('aria-valuenow') ?? el.value;
+        const max = el.getAttribute('aria-valuemax') ?? el.max ?? 100;
+        const value = Number(raw), maximum = Number(max);
+        if (Number.isFinite(value) && Number.isFinite(maximum) && maximum > 0) {
+          candidates.push({
+            value, max: maximum,
+            label: (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ||
+                    el.innerText || el.parentElement?.innerText || 'مؤشر تقدم المنصة').trim().slice(0, 120)
+          });
+        }
+      }
+      const text = (document.body?.innerText || '').slice(0, 12000);
+      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%|\\b(\\d{1,3})\\s*%/gi)]
+        .map(m => Number(m[1] || m[2])).filter(n => n >= 0 && n <= 100);
+      const completedLabels = [...document.querySelectorAll('[aria-checked="true"], [data-completed="true"], .completed, .is-complete')]
+        .filter(visible).length;
+      return {candidates, percentMatches, completedLabels, title: document.title || ''};
+    }""")
+ 
+ 
 async def inspect_qureo_session(user_id):
     """Read-only inspection of the user's already authenticated QUREO browser session."""
     session = SESSIONS.get(user_id)
@@ -887,11 +940,12 @@ async def inspect_qureo_session(user_id):
 
 def qassist_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔍 افحص الصفحة الحالية", callback_data="qassist_check")],
-        [InlineKeyboardButton("🧠 حلّل الصفحة واقترح الخطوة التالية", callback_data="qassist_analyze")],
-        [InlineKeyboardButton("🗂️ اكتشف ملفات الدروس", callback_data="scan_files")],
-        [InlineKeyboardButton("🔄 حدّث صفحة QUREO", callback_data="qassist_reload")],
-        [InlineKeyboardButton("↩️ رجوع لجلسة QUREO", callback_data="session_home")],
+        [InlineKeyboardButton("📊 لوحة التقدم الحقيقي", callback_data="qassist_progress")],
+        [InlineKeyboardButton("🔍 فحص الصفحة الحالية", callback_data="qassist_check")],
+        [InlineKeyboardButton("🧠 تحليل الصفحة والخطوة التالية", callback_data="qassist_analyze")],
+        [InlineKeyboardButton("🗂️ اكتشاف ملفات الدروس", callback_data="scan_files")],
+        [InlineKeyboardButton("🔄 تحديث الصفحة", callback_data="qassist_reload")],
+        [InlineKeyboardButton("↩️ رجوع للجلسة", callback_data="session_home")],
     ])
 
 
@@ -4167,6 +4221,44 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "أقدر أفحص الصفحة المفتوحة، أتحقق من ظهور المحتوى، أكتشف ملفات الدروس المتاحة، "
             "وأساعدك في معرفة الخطوة التالية. لن أضغط اختبارات أو تقييمات ولن أخمّن روابط ملفات.",
             reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_progress":
+        session = SESSIONS.get(update.effective_user.id)
+        page = session.get("page") if session else None
+        if page is None or page.is_closed():
+            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. افتح جلسة جديدة لقراءة التقدم.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            data_progress = await read_platform_progress(page)
+            indicators = data_progress.get("candidates") or []
+            if indicators:
+                best = indicators[0]
+                percent = round((best["value"] / best["max"]) * 100)
+                label = " ".join(str(best.get("label") or "مؤشر تقدم المنصة").split())[:110]
+                detail = f"المصدر: {label}\\nالقيمة التي عرضتها المنصة: {best['value']:g} من {best['max']:g}"
+                card = render_verified_progress(percent, detail)
+            else:
+                matches = data_progress.get("percentMatches") or []
+                if matches:
+                    percent = matches[0]
+                    card = render_verified_progress(
+                        percent,
+                        "قراءة نسبة ظاهرة في نص الصفحة؛ لم يظهر عنصر progressbar صريح. راجع صفحة المنصة للتأكيد."
+                    )
+                else:
+                    card = render_verified_progress(
+                        None,
+                        "لم أجد مؤشرًا رقميًا واضحًا في الصفحة الحالية. افتح صفحة المادة أو لوحة الإنجاز داخل المنصة ثم أعد الفحص."
+                    )
+            completed = int(data_progress.get("completedLabels") or 0)
+            card += f"\\n\\n🏷️ عناصر تحمل علامة مكتمل في الصفحة الحالية: {completed}"
+            card += "\\n\\n⚠️ هذا فحص للصفحة المفتوحة فقط، وليس إجمالي فصول الحساب."
+            await safe_edit(query, card[:3900], reply_markup=qassist_keyboard(), parse_mode="Markdown")
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "قراءة تقدم المنصة", exc,
+                state="تعذر استخراج مؤشر التقدم من الصفحة")
+            await safe_edit(query, "⚠️ تعذر قراءة التقدم من الصفحة الحالية. تم تسجيل التشخيص للإدارة.", reply_markup=qassist_keyboard())
         return
 
     if data == "qassist_check":
