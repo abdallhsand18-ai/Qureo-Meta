@@ -824,6 +824,19 @@ MAX_DISCOVERED_FILES = 8
 DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
 
 
+def session_files_keyboard(items):
+    rows = []
+    for index, item in enumerate(items[:MAX_DISCOVERED_FILES]):
+        label = (item.get("label") or f"ملف {index + 1}").strip()[:38]
+        rows.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
+    rows.append([InlineKeyboardButton("🔄 البحث عن ملفات أخرى", callback_data="scan_files")])
+    rows.append([
+        InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
+        InlineKeyboardButton("⌂ القائمة الرئيسية", callback_data="restart"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 def session_menu_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📥 البحث عن ملفات الدروس وتحميلها", callback_data="scan_files")],
@@ -2129,7 +2142,7 @@ def channel_draft_text(post_id):
     ]) if status == "draft" else InlineKeyboardMarkup([
         [InlineKeyboardButton("↩️ موظف القناة", callback_data="admin_channel")]
     ])
-    return f"📣 مسودة {label} #{post_id} | الحالة: {status}\\n\\n{caption}\\n\\n{script[:1800]}", keyboard
+    return f"📣 مسودة {label} #{post_id} | الحالة: {status}\n\n{caption}\n\n{script[:1800]}", keyboard
 
 
 def render_channel_video(script, output_path):
@@ -2138,7 +2151,7 @@ def render_channel_video(script, output_path):
     import imageio.v2 as imageio
     from PIL import Image, ImageDraw, ImageFont
 
-    lines = [x.strip(" -•\\t") for x in script.splitlines() if x.strip()]
+    lines = [x.strip(" -•\t") for x in script.splitlines() if x.strip()]
     scenes = [x for x in lines if not x.lower().startswith(("caption:", "الكابشن:", "الوصف:"))]
     scenes = scenes[:5] or ["تحديث جديد من Qureo Meta", "تابع قناة Qureo4 لمعرفة كل جديد"]
     font_path = next((p for p in (
@@ -2186,8 +2199,8 @@ async def create_channel_draft(message, context, kind, brief, user_id):
     prompt = (
         "أنت مدير محتوى وتسويق لقناة تعليمية اسمها Qureo4 مرتبطة ببوت Qureo Meta. "
         "اكتب محتوى صادقًا وجذابًا بالعربية المصرية الواضحة دون مبالغة أو وعود غير مثبتة. "
-        "لا تخترع خصومات أو أسعارًا أو ميزات غير مذكورة. لا تشترِ متابعين ولا تقترح سبام.\\n"
-        f"نوع المحتوى: {labels[kind]}\\nتفاصيل الإدارة: {brief}\\n"
+        "لا تخترع خصومات أو أسعارًا أو ميزات غير مذكورة. لا تشترِ متابعين ولا تقترح سبام.\n"
+        f"نوع المحتوى: {labels[kind]}\nتفاصيل الإدارة: {brief}\n"
         "أخرج بالضبط: سطر يبدأ CAPTION: لنص منشور Telegram مع دعوة طبيعية للانضمام، "
         "ثم 3 إلى 5 أسطر تبدأ SCENE: نصوص قصيرة لمشاهد فيديو عمودي. "
         "اجعل المنشور مناسبًا للنسخ والنشر، واذكر ما يحتاج تأكيدًا بين أقواس بدل اختلاقه."
@@ -2196,8 +2209,8 @@ async def create_channel_draft(message, context, kind, brief, user_id):
         generated = await asyncio.to_thread(gemini_text, prompt, 1300)
         caption_lines = [x.split(":",1)[1].strip() for x in generated.splitlines()
                          if x.strip().upper().startswith("CAPTION:")]
-        caption = "\\n".join(caption_lines).strip() or generated[:3000]
-        script = "\\n".join(x.strip() for x in generated.splitlines()
+        caption = "\n".join(caption_lines).strip() or generated[:3000]
+        script = "\n".join(x.strip() for x in generated.splitlines()
                             if x.strip().upper().startswith("SCENE:"))
         if not script:
             script = generated
@@ -2330,6 +2343,26 @@ async def assign_employee_task(key, task, user_id, message, context):
                     (status, result[:11000], datetime.now(timezone.utc).isoformat(), task_id))
     audit("employee_task_" + status, f"task_id={task_id}; employee={key}", user_id)
     await message.reply_text(f"{'✅' if status == 'done' else '⚠️'} تقرير {name} · #{task_id}\n\n{result[:3300]}")
+    if key == "development" and status == "done":
+        try:
+            prompt = (
+                "حوّل تقرير التطوير التالي إلى منشور تحديث لقناة Qureo4. "
+                "لا تضف ميزة غير مثبتة ولا تذكر أنها نُشرت للمستخدمين ما لم يقل التقرير ذلك. "
+                "اكتب سطر CAPTION: ثم 3 أسطر SCENE: قصيرة لفيديو.\n\n"
+                f"المهمة: {task}\nالنتيجة: {result[:3000]}"
+            )
+            draft = await asyncio.to_thread(gemini_text, prompt, 900)
+            caption = "\n".join(x.split(":",1)[1].strip() for x in draft.splitlines()
+                                 if x.strip().upper().startswith("CAPTION:")) or draft[:2500]
+            script = "\n".join(x.strip() for x in draft.splitlines()
+                                if x.strip().upper().startswith("SCENE:"))
+            post_id = save_channel_draft("update", caption, script or draft, user_id)
+            preview, markup = channel_draft_text(post_id)
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text="📣 موظف القناة جهّز مسودة تلقائية من مهمة التطوير المكتملة:\n\n" + preview[:3000],
+                reply_markup=markup)
+        except Exception as channel_error:
+            logger.warning("Auto channel draft from development failed: %s", type(channel_error).__name__)
 
 
 async def owner_assistant_reply(message, context, user_id):
@@ -2582,7 +2615,11 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         kind, caption, script, _ = row
         try:
             video_path = CHANNEL_VIDEO_FILES.get(post_id)
-            if kind == "video" and video_path and os.path.exists(video_path):
+            if kind == "video":
+                if not video_path or not os.path.exists(video_path):
+                    video_path = os.path.join(tempfile.gettempdir(), f"qureo_channel_{post_id}.mp4")
+                    await asyncio.to_thread(render_channel_video, script, video_path)
+                    CHANNEL_VIDEO_FILES[post_id] = video_path
                 with open(video_path, "rb") as video:
                     await context.bot.send_video(chat_id=CHANNEL_USERNAME, video=video,
                         caption=caption[:1000], supports_streaming=True)
@@ -4024,6 +4061,20 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 user_id, username, password, selected_course
             )
             if result["ok"]:
+                live_session = SESSIONS.get(user_id)
+                discovered = []
+                if live_session and live_session.get("page"):
+                    try:
+                        discovered = await discover_downloadable_files(live_session["page"])
+                        live_session["download_items"] = discovered
+                    except Exception as scan_error:
+                        logger.warning("Initial QUREO file scan failed: %s", type(scan_error).__name__)
+                login_markup = session_files_keyboard(discovered) if discovered else session_menu_keyboard()
+                login_note = (
+                    f"\n\n📥 تم العثور على {len(discovered)} ملف/ملفات درس جاهزة للتحميل."
+                    if discovered else
+                    "\n\nلم تظهر ملفات مباشرة في الصفحة الأولى. افتح صفحة الدرس ثم اضغط «البحث عن ملفات الدروس وتحميلها»."
+                )
                 await send_brand_photo(
                     status_message,
                     "completion.jpg",
@@ -4031,10 +4082,10 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "📚 الكورس المختار: "
                     f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n"
                     f"🌐 المتصفح: {result.get('browser', 'غير معروف')}\n\n"
-                    "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت.\n"
-                    "يمكنك متابعة الخطوات المتاحة من الأزرار بالأسفل.",
+                    "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت."
+                    + login_note,
                     parse_mode="Markdown",
-                    reply_markup=session_menu_keyboard(),
+                    reply_markup=login_markup,
                 )
                 try:
                     await status_message.delete()
