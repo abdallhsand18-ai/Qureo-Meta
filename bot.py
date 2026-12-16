@@ -1591,8 +1591,6 @@ def create_research_pdf(data, research_text):
     story.extend([
         team_table, Spacer(1, 1.0*cm),
         Paragraph(shape(labels["teacher"]), body_style),
-        Paragraph(shape(labels["start_date"]), body_style),
-        Paragraph(shape(labels["end_date"]), body_style),
         Paragraph(shape(labels["date"]), body_style),
         PageBreak(),
     ])
@@ -2588,24 +2586,28 @@ async def ask_channel_subscription(message):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    record_user(update.effective_user)
-    if is_banned(update.effective_user.id if update.effective_user else None):
-        await update.effective_message.reply_text("🚫 تم إيقاف استخدامك لهذا البوت. تواصل مع الإدارة.")
-        return
-    if get_setting("maintenance", "0") == "1" and not is_admin(update):
-        await update.effective_message.reply_text("🛠 البوت في وضع الصيانة حاليًا. حاول لاحقًا.")
-        return
     if not is_private(update):
         await update.effective_message.reply_text(
             "🔒 من فضلك استخدم البوت في محادثة خاصة لحماية بيانات حسابك."
         )
         return
 
-    context.user_data.clear()
-    # Enforce channel membership before showing the welcome menu or any service.
-    if not await is_channel_subscribed(context.bot, update.effective_user.id):
+    # Membership is checked before recording activity or exposing any bot feature.
+    if not update.effective_user or not await is_channel_subscribed(
+        context.bot, update.effective_user.id
+    ):
         await ask_channel_subscription(update.effective_message)
         return
+
+    record_user(update.effective_user)
+    if is_banned(update.effective_user.id):
+        await update.effective_message.reply_text("🚫 تم إيقاف استخدامك لهذا البوت. تواصل مع الإدارة.")
+        return
+    if get_setting("maintenance", "0") == "1" and not is_admin(update):
+        await update.effective_message.reply_text("🛠 البوت في وضع الصيانة حاليًا. حاول لاحقًا.")
+        return
+
+    context.user_data.clear()
     await send_brand_photo(
         update.effective_message, "welcome.jpg",
         "╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
