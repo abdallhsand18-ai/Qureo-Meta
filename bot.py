@@ -2590,7 +2590,8 @@ def support_tickets_page(page=0):
         total=con.execute("SELECT COUNT(*) FROM support_tickets").fetchone()[0]
     lines=["🎧 طلبات خدمة العملاء","━━━━━━━━━━━━━━━━━━"]; buttons=[]
     for tid,uid,username,body,created,status in rows:
-        state="🟠 مفتوح" if status=="open" else "✅ تم الرد"
+        state_labels={"open":"🟠 يحتاج موظف","processing":"⏳ قيد المعالجة","ai_answered":"🤖 رد آلي - ينتظر العميل","answered":"✅ تم الرد من الإدارة","resolved":"☑️ تم الحل"}
+        state=state_labels.get(status,status)
         lines.append(f"#{tid} · {state}\n👤 {username or 'بدون اسم'} · ID: {uid}\n{body[:500]}")
         buttons.append([InlineKeyboardButton(f"💬 فتح الطلب #{tid}",callback_data=f"admin_support_view:{tid}")])
     if not rows: lines.append("لا توجد طلبات دعم حتى الآن.")
