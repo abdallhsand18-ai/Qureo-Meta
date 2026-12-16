@@ -7,7 +7,9 @@ Arabic Telegram bot for QUREO learning workflows, research PDF preparation, owne
 Set these in the hosting provider's **Secrets / Environment Variables** section. Do not commit real secrets.
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
-- `GEMINI_API_KEY`: Google Gemini API key. Used for research, assistant, staff tasks, and image generation.
+- `GEMINI_API_KEY`: General Gemini text key, used for research and the owner assistant.
+- `GEMINI_TASKS_API_KEY`: Optional dedicated text key for AI employee tasks. If empty, the bot falls back to `GEMINI_API_KEY`.
+- `GEMINI_IMAGE_API_KEY`: Optional dedicated image-generation key. If empty, the bot falls back to `GEMINI_API_KEY`.
 
 Optional settings:
 
@@ -31,11 +33,11 @@ See `.env.example` for a template. Never paste API keys into GitHub files or Tel
 
 Send `/admin` in a private chat with the bot. The owner control panel includes user/system statistics, error logs, QUREO diagnostics, research requests, AI staff, task history, an owner assistant, channel drafts, channel growth planning, image generation, broadcasts, service toggles, and admin permissions.
 
-The image-generation button is owner-only. It uses `GEMINI_API_KEY` and `GEMINI_IMAGE_MODEL`. Image-model access, quotas, and billing depend on the Google AI Studio project attached to that key.
+The image-generation button is owner-only. It uses `GEMINI_IMAGE_API_KEY` (or falls back to `GEMINI_API_KEY`) and `GEMINI_IMAGE_MODEL`. Image-model access, quotas, and billing depend on the Google AI Studio project attached to that key.
 
 ## AI staff
 
-The staff buttons represent AI agents (not connected human employees). Each agent can be enabled/disabled and assigned a task; results and task status are saved in SQLite.
+The staff buttons represent AI agents (not connected human employees). Each agent can be enabled/disabled and assigned a task; results and task status are saved in SQLite. The owner can also use automatic assignment, which chooses the enabled agent with the fewest previous tasks to balance the workload. Employee tasks use `GEMINI_TASKS_API_KEY` (or fall back to `GEMINI_API_KEY`).
 
 ## Channel growth and publishing
 
