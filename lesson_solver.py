@@ -90,10 +90,10 @@ def prompt_for(snapshot, feedback=''):
 
 async def _apply(page, questions, answers):
     loc={
-      'radio':page.locator('input[type="radio"]'),
-      'checkbox':page.locator('input[type="checkbox"]'),
+      'radio':page.locator('input[type="radio"]:visible'),
+      'checkbox':page.locator('input[type="checkbox"]:visible'),
       'text':page.locator('input:not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]),textarea,[contenteditable="true"]'),
-      'select':page.locator('select')}
+      'select':page.locator('select:visible')}
     counts={k:await v.count() for k,v in loc.items()};done=0
     for a in answers[:12]:
       try:q=int(a.get('question',-1));i=int(a.get('item',-1));confidence=float(a.get('confidence',0))
