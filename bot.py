@@ -2153,7 +2153,11 @@ def render_channel_video(script, output_path):
     from PIL import Image, ImageDraw, ImageFont
 
     lines = [x.strip(" -•\t") for x in script.splitlines() if x.strip()]
-    scenes = [x for x in lines if not x.lower().startswith(("caption:", "الكابشن:", "الوصف:"))]
+    scenes = [
+        (x.split(":", 1)[1].strip() if x.lower().startswith("scene:") else x)
+        for x in lines
+        if not x.lower().startswith(("caption:", "الكابشن:", "الوصف:"))
+    ]
     scenes = scenes[:5] or ["تحديث جديد من Qureo Meta", "تابع قناة Qureo4 لمعرفة كل جديد"]
     font_path = next((p for p in (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -2175,19 +2179,20 @@ def render_channel_video(script, output_path):
                 draw = ImageDraw.Draw(img)
                 draw.rounded_rectangle((42, 80, 678, 1200), radius=38, outline=(55, 180, 210), width=5)
                 draw.text((360, 185), shape("QUREO META"), font=small, fill=(80, 220, 235), anchor="mm")
-                words = shape(scene[:180])
                 wrapped = []
                 current = ""
-                for word in words.split():
+                for word in scene[:180].split():
                     trial = (current + " " + word).strip()
-                    if draw.textbbox((0,0), trial, font=font)[2] > 560 and current:
-                        wrapped.append(current); current = word
+                    if draw.textbbox((0,0), shape(trial), font=font)[2] > 560 and current:
+                        wrapped.append(current)
+                        current = word
                     else:
                         current = trial
-                if current: wrapped.append(current)
+                if current:
+                    wrapped.append(current)
                 y = 510 - len(wrapped) * 30
                 for line in wrapped[:7]:
-                    draw.text((360, y), line, font=font, fill=(255,255,255), anchor="mm")
+                    draw.text((360, y), shape(line), font=font, fill=(255,255,255), anchor="mm")
                     y += 78
                 draw.text((360, 1080), shape("تابعونا على @Qureo4"), font=small, fill=(170,210,225), anchor="mm")
                 writer.append_data(np.asarray(img))
