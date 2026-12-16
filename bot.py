@@ -1270,6 +1270,9 @@ async def show_research_review(message, data):
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3").strip()
+# Separate keys by workload; missing specialized keys fall back to the general key.
+GEMINI_TASKS_API_KEY = os.getenv("GEMINI_TASKS_API_KEY", "").strip() or GEMINI_API_KEY
+GEMINI_IMAGE_API_KEY = os.getenv("GEMINI_IMAGE_API_KEY", "").strip() or GEMINI_API_KEY
 PROJECT_START_DATE = "8 December 2026"
 PROJECT_END_DATE = "29 March 2027"
 
@@ -1466,8 +1469,8 @@ def generate_gemini_image(prompt: str):
 
     Image output is kept temporary and sent directly to the requesting owner.
     """
-    if not GEMINI_API_KEY:
-        raise RuntimeError("مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
+    if not GEMINI_IMAGE_API_KEY:
+        raise RuntimeError("مفتاح GEMINI_IMAGE_API_KEY غير مضبوط في إعدادات الاستضافة.")
     prompt = (prompt or "").strip()
     if len(prompt) < 5 or len(prompt) > 1800:
         raise RuntimeError("وصف الصورة يجب أن يكون من 5 إلى 1800 حرف.")
@@ -1491,7 +1494,7 @@ def generate_gemini_image(prompt: str):
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY,
+            "x-goog-api-key": GEMINI_IMAGE_API_KEY,
             "Api-Revision": "2026-05-20",
         },
         method="POST",
@@ -1553,7 +1556,7 @@ async def generate_and_send_owner_image(message, context, prompt: str):
             category_key=f"image:{type(exc).__name__}:{str(exc)[:100]}",
         )
         await status.edit_text(
-            "⚠️ تعذر إنشاء الصورة حاليًا. راجع إعداد GEMINI_API_KEY، "
+            "⚠️ تعذر إنشاء الصورة حاليًا. راجع إعداد GEMINI_IMAGE_API_KEY، 
             "وإتاحة نموذج الصور وحصته/الفوترة في Google AI Studio.\n"
             + redact_diagnostic_text(str(exc))[:900]
         )
@@ -2166,14 +2169,15 @@ EMPLOYEE_ALIASES = {
 }
 
 
-def gemini_text(prompt: str, max_tokens: int = 1600) -> str:
-    if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
+def gemini_text(prompt: str, max_tokens: int = 1600, api_key: str | None = None) -> str:
+    api_key = (api_key or GEMINI_API_KEY).strip()
+    if not api_key:
+        raise RuntimeError("مفتاح Gemini النصي غير مضبوط في إعدادات الاستضافة.")
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                "generationConfig": {"temperature": 0.25, "maxOutputTokens": max_tokens}}
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     request = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY}, method="POST")
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
     with urllib.request.urlopen(request, timeout=120) as response:
         data = json.loads(response.read().decode("utf-8"))
     candidates = data.get("candidates") or []
@@ -2406,6 +2410,19 @@ def assistant_snapshot():
             "\n".join(f"- {x[0]} ({x[1]})" for x in err))
 
 
+def least_loaded_employee():
+    """Choose the enabled AI employee with the fewest previously assigned tasks."""
+    enabled = [key for key, _, _ in AI_EMPLOYEES if employee_enabled(key)]
+    if not enabled:
+        return None
+    with db_connect() as con:
+        counts = dict(con.execute(
+            "SELECT employee_key, COUNT(*) FROM employee_tasks GROUP BY employee_key"
+        ).fetchall())
+    order = {key: index for index, (key, _, _) in enumerate(AI_EMPLOYEES)}
+    return min(enabled, key=lambda key: (counts.get(key, 0), order[key]))
+
+
 async def assign_employee_task(key, task, user_id, message, context):
     if key not in EMPLOYEE_MAP or not employee_enabled(key):
         await message.reply_text("الموظف غير معروف أو متوقف من لوحة الإدارة.")
@@ -2439,14 +2456,14 @@ async def assign_employee_task(key, task, user_id, message, context):
                     f"الملفات المكتشفة: {len(live['files'])}\nالنص الظاهر:\n{live['text'][:3000]}\n\n"
                     "أخرج تقريرًا عربيًا مختصرًا يوضح ما تم التحقق منه وما لا يزال يحتاج تدخل المستخدم."
                 )
-                result = await asyncio.to_thread(gemini_text, prompt, 1800)
+                result = await asyncio.to_thread(gemini_text, prompt, 1800, GEMINI_TASKS_API_KEY)
                 status = "done"
         else:
             prompt = (f"أنت {name} في Qureo Meta. تخصصك: {role}. نفّذ المهمة بوضوح وبشكل عملي. "
                       "لا تدّع الوصول إلى أنظمة أو ملفات غير متاحة، ولا تختلق حقائق أو مراجع. "
                       "اذكر ما ينقصك بوضوح.\n\nالمهمة:\n" + task +
                       "\n\nأخرج تقريرًا عربيًا قابلًا للمراجعة.")
-            result = await asyncio.to_thread(gemini_text, prompt, 2200)
+            result = await asyncio.to_thread(gemini_text, prompt, 2200, GEMINI_TASKS_API_KEY)
             status = "done"
     except Exception as exc:
         result = f"فشل التنفيذ: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:600]}"
@@ -2609,6 +2626,7 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("owner_assistant", None)
     context.user_data.pop("assistant_history", None)
     context.user_data.pop("employee_task_step", None)
+    context.user_data.pop("employee_task_auto", None)
     await send_brand_photo(
         update.effective_message,
         "brand_sheet.jpg",
@@ -2837,6 +2855,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             page = 0
         txt, kb = employee_tasks_page(page)
         await safe_edit(query, txt, reply_markup=kb)
+        return
 
     if data == "admin_employees":
         buttons = []
@@ -2846,8 +2865,14 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 InlineKeyboardButton(f"{status} {n}", callback_data=f"admin_employee_toggle:{k}"),
                 InlineKeyboardButton("📨 تكليف", callback_data=f"admin_employee_assign:{k}"),
             ])
+        buttons.append([InlineKeyboardButton("⚖️ تكليف تلقائي بالتساوي", callback_data="admin_employee_auto_assign")])
         buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
         await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
+        return
+
+    elif data == "admin_employee_auto_assign":
+        context.user_data["employee_task_auto"] = True
+        await safe_edit(query, "⚖️ اكتب المهمة، وسيختار البوت الموظف المتاح الأقل تكليفًا حتى الآن.\n\nاكتب /cancel للإلغاء.")
 
     elif data.startswith("admin_employee_assign:"):
         key = data.split(":",1)[1]
@@ -2914,6 +2939,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["owner_assistant"]=True
         context.user_data["assistant_history"]=[]
         await safe_edit(query,"🤖 مساعدك الشخصي جاهز. اكتب طلبك.\n\nأمثلة:\n• اعرض حالة الموظفين والأخطاء.\n• ما أهم أولويات التطوير؟\n• كلف research: راجع تعليمات البحث.\n\nللخروج اكتب: خروج",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ لوحة الإدارة",callback_data="admin_home")]]))
+        return
 
     if data == "admin_home":
         context.user_data.pop("owner_assistant",None)
@@ -4056,6 +4082,28 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         context.user_data.pop("channel_draft_kind", None)
         await create_channel_draft(message, context, channel_kind, brief, user_id)
         return
+    if context.user_data.get("employee_task_auto"):
+        if not is_admin(update):
+            context.user_data.pop("employee_task_auto", None)
+            return
+        task_text = (message.text or "").strip()
+        if task_text.casefold() in ("/cancel", "إلغاء"):
+            context.user_data.pop("employee_task_auto", None)
+            await message.reply_text("تم إلغاء التكليف التلقائي.", reply_markup=admin_keyboard())
+            return
+        if len(task_text) < 5 or len(task_text) > 1600:
+            await message.reply_text("اكتب مهمة واضحة من 5 إلى 1600 حرف، أو /cancel للإلغاء.")
+            return
+        context.user_data.pop("employee_task_auto", None)
+        selected_key = least_loaded_employee()
+        if not selected_key:
+            await message.reply_text("لا يوجد موظف مفعّل حاليًا. فعّل موظفًا أولًا من لوحة الإدارة.")
+            return
+        selected_name = EMPLOYEE_MAP[selected_key][0]
+        await message.reply_text(f"⚖️ تم اختيار {selected_name} لأنه الأقل تكليفًا.")
+        await assign_employee_task(selected_key, task_text, user_id, message, context)
+        return
+
     employee_key = context.user_data.get("employee_task_step")
     if employee_key:
         if not is_admin(update):
@@ -4723,7 +4771,7 @@ def main():
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
                     "feedback_step", "owner_assistant", "assistant_history", "employee_task_step",
-                    "admin_image_prompt"):
+                    "employee_task_auto", "admin_image_prompt"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
             "╭━━ ✦ QUREO META ✦ ━━╮\n"
