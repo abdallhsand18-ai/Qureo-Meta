@@ -869,6 +869,7 @@ async def inspect_qureo_session(user_id):
 def qassist_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔍 افحص الصفحة الحالية", callback_data="qassist_check")],
+        [InlineKeyboardButton("🧠 حلّل الصفحة واقترح الخطوة التالية", callback_data="qassist_analyze")],
         [InlineKeyboardButton("🗂️ اكتشف ملفات الدروس", callback_data="scan_files")],
         [InlineKeyboardButton("🔄 حدّث صفحة QUREO", callback_data="qassist_reload")],
         [InlineKeyboardButton("↩️ رجوع لجلسة QUREO", callback_data="session_home")],
@@ -2098,7 +2099,7 @@ def employee_board():
     for key, enabled, total, done in rows:
         name, desc = EMPLOYEE_MAP[key]
         out.append(f"{'🟢' if enabled else '🔴'} {name}\n{desc}\nالمهام: {total} | المكتملة: {done}")
-    out.append("\nاضغط على الموظف لتشغيله أو إيقافه.")
+    out.append("\nزر اسم الموظف لتشغيله/إيقافه، وزر (تكليف) لإرسال مهمة مباشرة.")
     return "\n\n".join(out)
 
 
@@ -2282,37 +2283,27 @@ def employee_tasks_page(page=0):
 
 def admin_keyboard():
     maintenance = get_setting("maintenance", "0") == "1"
-    maintenance_label = "🟢 تعطيل وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
+    maintenance_label = "🟢 إيقاف الصيانة" if maintenance else "🛠 تفعيل الصيانة"
     rows = [
-        [
-            InlineKeyboardButton("⚡ الإحصائيات", callback_data="admin_stats"),
-            InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0"),
-        ],
-        [
-            InlineKeyboardButton("🧠 النظام", callback_data="admin_system"),
-            InlineKeyboardButton("🛰 الجلسات الحية", callback_data="admin_sessions"),
-        ],
-        [
-            InlineKeyboardButton("📡 فحص QUREO", callback_data="admin_test"),
-            InlineKeyboardButton("🧾 سجل العمليات", callback_data="admin_logs"),
-        ],
-        [
-            InlineKeyboardButton("📄 طلبات الأبحاث", callback_data="admin_research_requests:0"),
-            InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0"),
-        ],
-        [InlineKeyboardButton("👨‍💻 الموظفون الذكيون", callback_data="admin_employees")],
-        [InlineKeyboardButton("📋 سجل مهام الموظفين", callback_data="admin_tasks:0")],
-        [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant")],
-        [InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
-        [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="admin_roadmap")],
-        [InlineKeyboardButton("🎛️ تحكم الخدمات والصيانة", callback_data="admin_features")],
-        [InlineKeyboardButton("🚀 سرعة وأداء البوت", callback_data="admin_speed")],
-        [
-            InlineKeyboardButton("📣 بث رسالة", callback_data="admin_broadcast"),
-            InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
-        ],
-        [InlineKeyboardButton("👑 صلاحيات المشرفين", callback_data="admin_admins")],
-        [InlineKeyboardButton("↻ تحديث مركز التحكم", callback_data="admin_home")],
+        [InlineKeyboardButton("⚡ الإحصائيات", callback_data="admin_stats"),
+         InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0")],
+        [InlineKeyboardButton("🧠 حالة النظام", callback_data="admin_system"),
+         InlineKeyboardButton("🛰 الجلسات الحية", callback_data="admin_sessions")],
+        [InlineKeyboardButton("📡 فحص QUREO", callback_data="admin_test"),
+         InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0")],
+        [InlineKeyboardButton("📄 طلبات الأبحاث", callback_data="admin_research_requests:0"),
+         InlineKeyboardButton("🧾 سجل العمليات", callback_data="admin_logs")],
+        [InlineKeyboardButton("👨‍💻 فريق الموظفين", callback_data="admin_employees"),
+         InlineKeyboardButton("📋 سجل المهام", callback_data="admin_tasks:0")],
+        [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant"),
+         InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
+        [InlineKeyboardButton("🚀 خطة التطوير", callback_data="admin_roadmap"),
+         InlineKeyboardButton("🎛️ الخدمات", callback_data="admin_features")],
+        [InlineKeyboardButton("⚙️ السرعة والأداء", callback_data="admin_speed"),
+         InlineKeyboardButton("📣 بث رسالة", callback_data="admin_broadcast")],
+        [InlineKeyboardButton(maintenance_label, callback_data="admin_maintenance"),
+         InlineKeyboardButton("👑 صلاحيات المشرفين", callback_data="admin_admins")],
+        [InlineKeyboardButton("↻ تحديث لوحة الإدارة", callback_data="admin_home")],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -3482,6 +3473,34 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"النص الظاهر (مقتطف):\n{info['text'][:1800]}"
         )
         await safe_edit(query, summary[:3900], reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_analyze":
+        info, error = await inspect_qureo_session(update.effective_user.id)
+        if error:
+            await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
+            return
+        await safe_edit(query, "🧠 مساعد QUREO يحلل الصفحة الحالية...")
+        file_names = "\n".join(f"- {item['label']}" for item in info["files"][:20]) or "لا توجد ملفات مكتشفة في الصفحة الحالية."
+        prompt = (
+            "أنت موظف دعم QUREO داخل بوت تعليمي. حلل بيانات الصفحة الفعلية التالية. "
+            "حدد هل تبدو صفحة تسجيل دخول أم اختيار مسار أم درس، وما الخطوة التالية الآمنة للمستخدم. "
+            "لا تخترع عناصر أو روابط أو ملفات. لا تطلب كلمة المرور في المحادثة. "
+            "لا تتعامل مع الاختبارات أو التقييمات. اكتب بالعربية وباختصار.\n\n"
+            f"عنوان الصفحة: {info['title']}\nالرابط: {info['url']}\n"
+            f"حالة التحميل: {info['ready_state']}\nحقول الإدخال: {info['inputs']}\n"
+            f"الملفات المكتشفة:\n{file_names}\nالنص الظاهر:\n{info['text'][:3000]}"
+        )
+        try:
+            answer = await asyncio.to_thread(gemini_text, prompt, 1100)
+            await safe_edit(query, "🧠 تحليل مساعد QUREO\n\n" + answer[:3400], reply_markup=qassist_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "مساعد QUREO - تحليل الصفحة", exc,
+                state="تعذر تحليل الصفحة بواسطة Gemini")
+            await safe_edit(query,
+                "⚠️ تعذر التحليل الذكي حاليًا. فحص الصفحة واكتشاف الملفات ما زالا متاحين. "
+                "راجع إعداد Gemini وحصته أو تقرير الإدارة.",
+                reply_markup=qassist_keyboard())
         return
 
     if data == "qassist_reload":
