@@ -867,11 +867,11 @@ def render_verified_progress(percent=None, detail="لم تعرض المنصة م
         bar = "█" * filled + "░" * (16 - filled)
         value = f"{percent}%"
     return (
-        "╭━━━━━━━━━━━━━━━━━━━━╮\\n"
-        "       📊 *تقدمك الدراسي*\\n"
-        "╰━━━━━━━━━━━━━━━━━━━━╯\\n\\n"
-        f"`{bar}`  *{value}*\\n\\n"
-        f"🧾 {detail}\\n\\n"
+        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       📊 *تقدمك الدراسي*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        f"`{bar}`  *{value}*\n\n"
+        f"🧾 {detail}\n\n"
         "🔐 النسبة لا تُحسب من عدد ضغطات الأزرار؛ تظهر فقط عندما توفر المنصة قيمة تقدم فعلية."
     )
 
@@ -899,7 +899,7 @@ async def read_platform_progress(page):
         }
       }
       const text = (document.body?.innerText || '').slice(0, 12000);
-      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%|\\b(\\d{1,3})\\s*%/gi)]
+      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\n%]{0,45}(\\d{1,3})\\s*%|\\b(\\d{1,3})\\s*%/gi)]
         .map(m => Number(m[1] || m[2])).filter(n => n >= 0 && n <= 100);
       const completedLabels = [...document.querySelectorAll('[aria-checked="true"], [data-completed="true"], .completed, .is-complete')]
         .filter(visible).length;
