@@ -1883,18 +1883,6 @@ def db_connect():
     connection.execute("""CREATE TABLE IF NOT EXISTS assistant_notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,user_id INTEGER NOT NULL,
         question TEXT NOT NULL,answer TEXT NOT NULL)""")
-    for key, _, _ in AI_EMPLOYEES:
-        connection.execute("INSERT OR IGNORE INTO ai_employees(employee_key,enabled,updated_at) VALUES(?,1,?)",
-            (key, datetime.now(timezone.utc).isoformat()))
-    if connection.execute("SELECT COUNT(*) FROM roadmap").fetchone()[0] == 0:
-        seeds = [
-            ("تطوير مساعد المدير الذكي","مساعد موحد للتقارير والمهام.","in_progress"),
-            ("تحسين تنزيل ملفات QUREO","تشخيص روابط الملفات والتحقق منها.","planned"),
-            ("تطوير مركز الأبحاث","تحسين المحتوى والمراجعة والتنسيق.","planned"),
-            ("لوحة إحصائيات متقدمة","متابعة الاستخدام والمهام والأخطاء والآراء.","planned"),
-            ("تحسين السرعة والاستقرار","تقليل الانتظار ومراقبة حدود API.","planned")]
-        connection.executemany("INSERT INTO roadmap(title,details,status,created_at) VALUES(?,?,?,?)",
-            [(a,b,c,datetime.now(timezone.utc).isoformat()) for a,b,c in seeds])
     connection.commit()
     try:
         yield connection
@@ -2001,6 +1989,7 @@ AI_EMPLOYEES = [
 ]
 EMPLOYEE_MAP = {k: (n, d) for k, n, d in AI_EMPLOYEES}
 EMPLOYEE_ALIASES = {
+    "manager": ("manager", "مساعد المدير", "المساعد"),
     "qureo": ("qureo", "كيريو"), "research": ("research", "الأبحاث", "البحث"),
     "review": ("review", "المراجعة"), "support": ("support", "الدعم"),
     "customers": ("customers", "العملاء"), "feedback": ("feedback", "الآراء"),
@@ -2024,6 +2013,31 @@ def gemini_text(prompt: str, max_tokens: int = 1600) -> str:
     if not answer.strip():
         raise RuntimeError("Gemini لم يُرجع نصًا.")
     return answer[:11000]
+
+
+
+
+def initialize_staff_db():
+    """Seed the default staff and roadmap once at startup, not on every DB connection."""
+    now = datetime.now(timezone.utc).isoformat()
+    with db_connect() as connection:
+        for key, _, _ in AI_EMPLOYEES:
+            connection.execute(
+                "INSERT OR IGNORE INTO ai_employees(employee_key,enabled,updated_at) VALUES(?,1,?)",
+                (key, now),
+            )
+        if connection.execute("SELECT COUNT(*) FROM roadmap").fetchone()[0] == 0:
+            seeds = [
+                ("تطوير مساعد المدير الذكي", "مساعد موحد للتقارير والمهام.", "in_progress"),
+                ("تحسين تنزيل ملفات QUREO", "تشخيص روابط الملفات والتحقق منها.", "planned"),
+                ("تطوير مركز الأبحاث", "تحسين المحتوى والمراجعة والتنسيق.", "planned"),
+                ("لوحة إحصائيات متقدمة", "متابعة الاستخدام والمهام والأخطاء والآراء.", "planned"),
+                ("تحسين السرعة والاستقرار", "تقليل الانتظار ومراقبة حدود API.", "planned"),
+            ]
+            connection.executemany(
+                "INSERT INTO roadmap(title,details,status,created_at) VALUES(?,?,?,?)",
+                [(a, b, c, now) for a, b, c in seeds],
+            )
 
 
 def employee_enabled(key):
@@ -3998,6 +4012,7 @@ def main():
 
     with db_connect():
         pass
+    initialize_staff_db()
 
     async def configure_bot_commands(application):
         # Telegram shows its native Start button before the first activation.
