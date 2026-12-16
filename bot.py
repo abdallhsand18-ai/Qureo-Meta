@@ -89,7 +89,8 @@ SCHOOL_NAMES = {
 }
 
 COURSE_NAMES = {
-    "course_js1": "JavaScript - أولى ثانوي (42 فصل)",
+    "course_js1_term1": "JavaScript - أولى ثانوي (الترم الأول · 17 فصل)",
+    "course_js1_full": "JavaScript - أولى ثانوي (الترمين · 42 فصل)",
     "course_js2": "JavaScript - تانية ثانوي (54 فصل)",
     "course_py": "Python - تانية ثانوي (25 فصل)",
     "course_finance": "الثقافة المالية - تانية ثانوي (134 درس)",
@@ -647,7 +648,7 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
 
 
 
-async def diagnose_origin_from_python(asset_urls=None):
+async def diagnose_origin_from_python(asset_urls=None, origin_url=None):
     """Compare desktop and Android Chrome request profiles against the same QUREO JS URLs.
 
     This is a read-only diagnostic from the hosting container. It does not
@@ -658,11 +659,12 @@ async def diagnose_origin_from_python(asset_urls=None):
     import urllib.error
     from urllib.parse import urlsplit
 
-    host = "me-portal.qureo.education"
+    origin = urlsplit(origin_url or QUREO)
+    host = origin.hostname or "me-portal.qureo.education"
     default_paths = (
         "/assets/manifest-0a4c9b4f.js",
         "/assets/entry.client-DGTQHa9d.js",
-    )
+    ) if host == "me-portal.qureo.education" else ()
     targets = []
     for raw_url in (asset_urls or []):
         try:
@@ -673,8 +675,10 @@ async def diagnose_origin_from_python(asset_urls=None):
                     targets.append(clean_url)
         except Exception:
             continue
-    if not targets:
+    if not targets and default_paths:
         targets = [f"https://{host}{path}" for path in default_paths]
+    if not targets:
+        return f"لم يسجل المتصفح عناوين ملفات JavaScript لفحصها على النطاق {host}."
     targets = targets[:2]
 
     lines = [
@@ -700,7 +704,7 @@ async def diagnose_origin_from_python(asset_urls=None):
             "Accept-Language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
-            "Referer": "https://me-portal.qureo.education/login",
+            "Referer": origin_url or "https://me-portal.qureo.education/login",
             "Sec-Fetch-Dest": "script",
             "Sec-Fetch-Mode": "cors",
             "Sec-Fetch-Site": "same-origin",
@@ -873,6 +877,7 @@ async def inspect_qureo_session(user_id):
             "files": links,
             "ready_state": state,
             "course": COURSE_NAMES.get(session.get("selected_course"), "غير محدد"),
+            "platform": session.get("platform_label", "QUREO"),
             "browser": session.get("browser_name", "غير معروف"),
         }
         return info, None
@@ -3600,23 +3605,30 @@ async def show_grade(query):
 
 async def show_courses(query, grade):
     if grade == "grade_1":
-        rows = [[
-            InlineKeyboardButton(
-                "⚡ JavaScript · 42 فصل",
-                callback_data="course_js1",
-            )
-        ]]
+        rows = [
+            [InlineKeyboardButton("📘 الترم الأول · 17 فصل", callback_data="course_js1_term1")],
+            [InlineKeyboardButton("📚 الترمين · 42 فصل", callback_data="course_js1_full")],
+        ]
+        prompt = (
+            "📚 *الصف والمرحلة: أولى ثانوي*\n\n"
+            "عايز تحل الترم الأول (17 فصل) ولا الترمين (42 فصل)؟\n"
+            "يرجى تحديد الفصول المطلوب حلها للمتابعة 👇"
+        )
     else:
         rows = [
             [InlineKeyboardButton("⚡ JavaScript · 54 فصل", callback_data="course_js2")],
             [InlineKeyboardButton("🐍 Python · 25 فصل", callback_data="course_py")],
             [InlineKeyboardButton("💰 الثقافة المالية · 134 درس", callback_data="course_finance")],
         ]
+        prompt = (
+            "📚 *الصف والمرحلة: تانية ثانوي*\n\n"
+            "اختار المادة أو المسار اللي عايز تبدأ فيه 👇"
+        )
 
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="back_grade")])
     await replace_query_with_photo(
         query, "courses.jpg",
-        "📚 *الكورسات المتاحة*\n\nاختر المادة التي تريد فتحها:",
+        prompt,
         reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown",
     )
@@ -3624,9 +3636,14 @@ async def show_courses(query, grade):
 
 async def ask_username(message, context):
     context.user_data["credential_step"] = "username"
+    platform_name = (
+        "الثقافة المالية عبر SPX"
+        if context.user_data.get("course") == "course_finance"
+        else "QUREO"
+    )
     await send_brand_photo(
         message, "username.jpg",
-        "🔐 *تسجيل الدخول إلى QUREO*\n\nأرسل اسم المستخدم الخاص بحسابك.\n🛡️ استخدم المحادثة الخاصة لحماية بياناتك.",
+        f"🔐 *تسجيل الدخول إلى {platform_name}*\n\nأرسل اسم المستخدم أو الكود التعريفي الخاص بحسابك.\n🛡️ استخدم المحادثة الخاصة لحماية بياناتك.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("✖️ إلغاء تسجيل الدخول", callback_data="cancel_login")]
@@ -4007,7 +4024,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("course_"):
-        allowed_courses = {"course_js1"} if context.user_data.get("grade") == "grade_1" else {"course_js2", "course_py", "course_finance"}
+        allowed_courses = {"course_js1_term1", "course_js1_full"} if context.user_data.get("grade") == "grade_1" else {"course_js2", "course_py", "course_finance"}
         if data not in allowed_courses or not context.user_data.get("grade"):
             await safe_edit(query, "هذا الكورس غير متاح للصف المختار. اختر الصف والكورس من جديد.", reply_markup=home_keyboard())
             return
@@ -4054,7 +4071,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         session["download_items"] = info["files"]
         summary = (
             "🔍 تقرير مساعد QUREO\n\n"
-            f"المادة: {info['course']}\nالمتصفح: {info['browser']}\n"
+            f"المنصة: {info['platform']}\nالمادة: {info['course']}\nالمتصفح: {info['browser']}\n"
             f"عنوان الصفحة: {info['title']}\nحالة التحميل: {info['ready_state']}\n"
             f"حقول الإدخال: {info['inputs']}\nملفات الدروس المكتشفة: {len(info['files'])}\n"
             f"الرابط: {info['url']}\n\n"
@@ -4462,7 +4479,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         context.user_data["credential_step"] = "password"
         await send_brand_photo(
             message, "password.jpg",
-            "🔑 تمام. اكتب كلمة مرور حساب QUREO الآن.\n\n"
+            f"🔑 تمام. اكتب كلمة مرور حساب {'الثقافة المالية' if context.user_data.get('course') == 'course_finance' else 'QUREO'} الآن.\n\n"
             "⚠️ لا تستخدم كلمة مرور تستعملها في مواقع أخرى. "
             "سيحاول البوت حذف رسالة كلمة المرور بعد استلامها."
         )
@@ -4495,6 +4512,11 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 user_id, username, password, selected_course
             )
             if result["ok"]:
+                platform_title = (
+                    "الثقافة المالية عبر SPX"
+                    if context.user_data.get("course") == "course_finance"
+                    else "QUREO"
+                )
                 live_session = SESSIONS.get(user_id)
                 discovered = []
                 if live_session and live_session.get("page"):
@@ -4512,7 +4534,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await send_brand_photo(
                     status_message,
                     "completion.jpg",
-                    "✅ *تم الوصول إلى صفحة حساب QUREO بنجاح*\n\n"
+                    f"✅ *تم الوصول إلى صفحة حساب {platform_title} بنجاح*\n\n"
                     "📚 الكورس المختار: "
                     f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n"
                     f"🌐 المتصفح: {result.get('browser', 'غير معروف')}\n\n"
@@ -4582,9 +4604,11 @@ async def login_to_qureo(
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
 
-        # SPX is the separate entry point described for Financial Culture.
-        # Other QUREO courses start from the QUREO portal.
-        entry_url = SPX if selected_course == "course_finance" else QUREO
+        # Financial Culture is a separate SPRIX/SPX learning application;
+        # programming courses use the QUREO learning portal.
+        is_finance = selected_course == "course_finance"
+        platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
+        entry_url = SPX if is_finance else QUREO
         response = await goto_with_retry(page, entry_url, timeout_ms=45000)
         # QUREO is a client-rendered JavaScript application. Wait for the
         # document load event and inspect script resource/MIME failures before
@@ -4631,15 +4655,17 @@ async def login_to_qureo(
                 # Compare Chrome's failed asset loads with an independent
                 # Python stdlib HTTP request from this exact hosting container.
                 # This is diagnostic only: no proxy, header spoofing, or bypass.
-                python_origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
+                python_origin_diagnostic = await diagnose_origin_from_python(
+                    diagnostics.get("script_asset_urls", []), origin_url=entry_url
+                )
                 await context.close()
                 await browser.close()
                 await playwright.stop()
                 return {
                     "ok": False,
                     "reason": (
-                        "تعذر تحميل تطبيق QUREO لأن ملفات JavaScript رجعت HTML، "
-                        "ولذلك لم يبدأ التطبيق ولم يتم تسجيل الدخول. "
+                        f"تعذر تحميل تطبيق {platform_label} لأن ملفات JavaScript لم تُحمّل بشكل سليم؛ "
+                        "ولذلك لم يتم بدء تسجيل الدخول. "
                         + cache_retry_note
                         + "\n\n🧪 مقارنة User-Agent من نفس الاستضافة:\n"
                         + python_origin_diagnostic[:1450]
@@ -4678,26 +4704,28 @@ async def login_to_qureo(
                 ),
             }
 
-        stage = "البحث عن صفحة/زر تسجيل الدخول"
-        # Find the learning-login entry point.
-        learning_button = page.get_by_role(
-            "button",
-            name=re.compile(
-                r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
-                re.IGNORECASE,
-            ),
-        )
-        if await learning_button.count() == 0:
-            learning_button = page.get_by_text(
-                re.compile(
+        stage = f"البحث عن نموذج تسجيل الدخول في {platform_label}"
+        # The QUREO portal may show a learning-login selector before the form.
+        # SPX Financial Culture opens its own login page; do not click QUREO-only
+        # portal controls on that separate application.
+        if not is_finance:
+            learning_button = page.get_by_role(
+                "button",
+                name=re.compile(
                     r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
                     re.IGNORECASE,
-                )
+                ),
             )
-
-        if await learning_button.count() > 0:
-            await learning_button.first.click(timeout=15000)
-            await page.wait_for_timeout(2500)
+            if await learning_button.count() == 0:
+                learning_button = page.get_by_text(
+                    re.compile(
+                        r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
+                        re.IGNORECASE,
+                    )
+                )
+            if await learning_button.count() > 0:
+                await learning_button.first.click(timeout=15000)
+                await page.wait_for_timeout(2500)
 
         stage = "اكتشاف حقول اسم المستخدم وكلمة المرور"
         # Discover login fields in the main document AND any iframes.
@@ -4837,13 +4865,24 @@ async def login_to_qureo(
             await playwright.stop()
             return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
 
-        if login_form_visible or "login" in current_url:
+        current_path = urlsplit(page.url).path.lower().rstrip("/")
+        auth_markers = (
+            "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
+            "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
+            "الثقافة المالية", "financial literacy", "ログアウト",
+        )
+        authenticated_content_visible = any(marker in body_text for marker in auth_markers)
+        login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
+        if login_form_visible or login_route_still_open:
             await context.close()
             await browser.close()
             await playwright.stop()
             return {
                 "ok": False,
-                "reason": "ما زالت صفحة تسجيل الدخول ظاهرة؛ لم يتم تأكيد الدخول.",
+                "reason": (
+                    f"لم يتم تأكيد تسجيل الدخول إلى {platform_label}. "
+                    "نموذج الدخول ما زال ظاهرًا أو لم تظهر علامة موثوقة على فتح المحتوى بعد إرسال البيانات."
+                ),
             }
 
         # Financial Culture landing page has two choices in the supplied
@@ -4858,6 +4897,8 @@ async def login_to_qureo(
 
         SESSIONS[user_id] = {
             "selected_course": selected_course,
+            "platform_label": platform_label,
+            "entry_url": entry_url,
             "download_items": [],
             "playwright": playwright,
             "browser": browser,
