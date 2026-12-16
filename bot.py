@@ -1556,7 +1556,7 @@ async def generate_and_send_owner_image(message, context, prompt: str):
             category_key=f"image:{type(exc).__name__}:{str(exc)[:100]}",
         )
         await status.edit_text(
-            "⚠️ تعذر إنشاء الصورة حاليًا. راجع إعداد GEMINI_IMAGE_API_KEY، 
+            "⚠️ تعذر إنشاء الصورة حاليًا. راجع إعداد GEMINI_IMAGE_API_KEY، "
             "وإتاحة نموذج الصور وحصته/الفوترة في Google AI Studio.\n"
             + redact_diagnostic_text(str(exc))[:900]
         )
