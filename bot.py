@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 import time
 import hashlib
@@ -1268,6 +1269,7 @@ async def show_research_review(message, data):
 # =========================================================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image").strip()
 PROJECT_START_DATE = "8 December 2026"
 PROJECT_END_DATE = "29 March 2027"
 
@@ -1456,6 +1458,96 @@ Writing and evidence requirements:
         feedback = result.get("promptFeedback", {})
         raise RuntimeError(f"Gemini لم يُرجع نصًا صالحًا. {str(feedback)[:500]}")
     return generated
+
+
+
+def generate_gemini_image(prompt: str):
+    """Generate one image through Gemini Developer API; returns (bytes, mime_type)."""
+    if not GEMINI_API_KEY:
+        raise RuntimeError("مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
+    prompt = (prompt or "").strip()
+    if len(prompt) < 5 or len(prompt) > 1800:
+        raise RuntimeError("وصف الصورة يجب أن يكون من 5 إلى 1800 حرف.")
+    payload = {
+        "contents": [{"parts": [{"text": (
+            "Create one polished, high-quality image from this user brief. "
+            "Do not add captions, watermarks, logos, or extra text unless explicitly requested.\n\n"
+            + prompt
+        )}]}],
+        "generationConfig": {
+            "responseModalities": ["IMAGE"],
+            "imageConfig": {"aspectRatio": "1:1", "imageSize": "1K"},
+            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+        },
+    }
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_IMAGE_MODEL + ":generateContent"
+    )
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:900]
+        raise RuntimeError(
+            f"Gemini Image API رفض الطلب (HTTP {exc.code}): {detail}"
+        ) from exc
+    candidates = result.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    for part in parts:
+        inline = part.get("inlineData") or part.get("inline_data") or {}
+        encoded = inline.get("data")
+        if encoded:
+            mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+            return base64.b64decode(encoded), mime
+    feedback = result.get("promptFeedback") or {}
+    block = feedback.get("blockReason") or "لم تُرجع الخدمة جزء صورة."
+    raise RuntimeError(f"لم يتم إنشاء الصورة. السبب: {block}")
+
+
+async def generate_and_send_owner_image(message, context, prompt: str):
+    """Owner-only image generation and delivery to Telegram."""
+    status = await message.reply_text("🎨 جاري تجهيز الصورة بالذكاء الاصطناعي...")
+    path = None
+    try:
+        image_bytes, mime_type = await asyncio.to_thread(generate_gemini_image, prompt)
+        suffix = ".jpg" if "jpeg" in mime_type else ".png"
+        with tempfile.NamedTemporaryFile(prefix="qureo_ai_image_", suffix=suffix, delete=False) as temp:
+            temp.write(image_bytes)
+            path = temp.name
+        with open(path, "rb") as photo:
+            await message.reply_photo(
+                photo=photo,
+                caption="✨ تم إنشاء الصورة بواسطة Qureo Meta.",
+            )
+        audit("owner_image_generated", f"model={GEMINI_IMAGE_MODEL}", message.from_user.id)
+        try:
+            await status.delete()
+        except Exception:
+            pass
+    except Exception as exc:
+        await notify_admin_diagnostic(
+            context.bot, "إنشاء صورة بالذكاء الاصطناعي", exc,
+            state="تعذر إنشاء الصورة أو إرسالها إلى Telegram",
+            category_key=f"image:{type(exc).__name__}:{str(exc)[:100]}",
+        )
+        await status.edit_text(
+            "⚠️ تعذر إنشاء الصورة حاليًا. راجع إعداد GEMINI_API_KEY، "
+            "وإتاحة نموذج الصور وحصته/الفوترة في Google AI Studio.\n"
+            + redact_diagnostic_text(str(exc))[:900]
+        )
+    finally:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def register_latin_pdf_font():
@@ -2475,6 +2567,7 @@ def admin_keyboard():
         [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant"),
          InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
         [InlineKeyboardButton("📣 موظف القناة والتسويق", callback_data="admin_channel")],
+        [InlineKeyboardButton("🎨 إنشاء صورة بالذكاء الاصطناعي", callback_data="admin_image_generate")],
         [InlineKeyboardButton("🚀 خطة التطوير", callback_data="admin_roadmap"),
          InlineKeyboardButton("🎛️ الخدمات", callback_data="admin_features")],
         [InlineKeyboardButton("⚙️ السرعة والأداء", callback_data="admin_speed"),
@@ -2553,6 +2646,23 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data == "admin_image_generate":
+        if not is_owner(update):
+            await safe_edit(query, "⛔ إنشاء الصور من صلاحيات مالك البوت فقط.")
+            return
+        context.user_data["admin_image_prompt"] = True
+        await safe_edit(
+            query,
+            "🎨 إنشاء صورة بالذكاء الاصطناعي\n\n"
+            "اكتب وصف الصورة بالتفصيل (من 5 إلى 1800 حرف). "
+            "يمكنك كتابة الأسلوب والألوان والمقاس والعناصر المطلوبة.\n\n"
+            "للإلغاء أرسل /cancel.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")]
+            ]),
+        )
+        return
 
     if data == "admin_channel_growth":
         try:
@@ -3892,6 +4002,21 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except Exception as exc: logger.warning("Feedback notification failed: %s",type(exc).__name__)
         await message.reply_text("✅ شكرًا لرأيك! تم تسجيله وإرساله للإدارة.",reply_markup=main_menu_keyboard())
         return
+    if context.user_data.get("admin_image_prompt"):
+        if not is_owner(update):
+            context.user_data.pop("admin_image_prompt", None)
+            return
+        prompt = (message.text or "").strip()
+        if prompt.casefold() in ("/cancel", "إلغاء"):
+            context.user_data.pop("admin_image_prompt", None)
+            await message.reply_text("تم إلغاء إنشاء الصورة.", reply_markup=admin_keyboard())
+            return
+        if len(prompt) < 5 or len(prompt) > 1800:
+            await message.reply_text("اكتب وصفًا من 5 إلى 1800 حرف، أو أرسل /cancel للإلغاء.")
+            return
+        context.user_data.pop("admin_image_prompt", None)
+        await generate_and_send_owner_image(message, context, prompt)
+        return
     if context.user_data.get("owner_assistant") and is_admin(update):
         await owner_assistant_reply(message,context,user_id)
         return
@@ -4577,7 +4702,8 @@ def main():
             await ask_channel_subscription(update.effective_message)
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
-                    "feedback_step", "owner_assistant", "assistant_history", "employee_task_step"):
+                    "feedback_step", "owner_assistant", "assistant_history", "employee_task_step",
+                    "admin_image_prompt"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
             "╭━━ ✦ QUREO META ✦ ━━╮\n"
