@@ -4228,6 +4228,12 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     [InlineKeyboardButton("✅ المشكلة اتحلت",callback_data=f"support_resolved:{ticket_id}")],
                     [InlineKeyboardButton("👨‍💻 حوّلني لموظف",callback_data=f"support_escalate:{ticket_id}")]]))
             audit("support_ai_answered",f"ticket_id={ticket_id}; employee={employee_key}",user_id)
+            try:
+                await context.bot.send_message(chat_id=ADMIN_ID,
+                    text=f"🤖 رد آلي جديد من {staff_name} · طلب #{ticket_id}\\nالنوع: {category_label}\\nالعميل: {user.full_name} · ID: {user_id}\\nالحالة: في انتظار تأكيد العميل",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔎 مراجعة الطلب",callback_data=f"admin_support_view:{ticket_id}")]]))
+            except Exception as notify_exc:
+                logger.warning("Support AI admin notice failed: %s",type(notify_exc).__name__)
         except Exception as exc:
             logger.warning("AI support reply failed ticket=%s: %s: %s",ticket_id,type(exc).__name__,redact_diagnostic_text(str(exc))[:500])
             await message.reply_text("⚠️ المساعد الآلي مش قادر يرد حاليًا. تم تسجيل طلبك لتحويله للإدارة.")
