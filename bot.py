@@ -2159,6 +2159,35 @@ def feedback_page(page=0):
     return "\n\n".join(lines), InlineKeyboardMarkup(buttons)
 
 
+
+def employee_tasks_page(page=0):
+    with db_connect() as con:
+        rows = con.execute(
+            "SELECT id,employee_key,task,status,result,created_at FROM employee_tasks ORDER BY id DESC LIMIT 5 OFFSET ?",
+            (page * 5,),
+        ).fetchall()
+        total = con.execute("SELECT COUNT(*) FROM employee_tasks").fetchone()[0]
+    labels = {"running": "⏳ جارٍ", "queued": "🕓 انتظار", "done": "✅ مكتمل", "failed": "❌ فشل"}
+    lines = [f"📋 سجل مهام الموظفين | الإجمالي: {total}", ""]
+    for task_id, key, task, status, result, created in rows:
+        name = EMPLOYEE_MAP.get(key, (key, ""))[0]
+        lines.append(
+            f"#{task_id} · {name} · {labels.get(status,status)} · {created[:16]}\n"
+            f"المهمة: {task[:220]}\n"
+            f"النتيجة: {(result or 'لا توجد نتيجة بعد')[:320]}"
+        )
+    buttons = []
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"admin_tasks:{page-1}"))
+    if (page + 1) * 5 < total:
+        nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"admin_tasks:{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+    return "\n\n".join(lines), InlineKeyboardMarkup(buttons)
+
+
 def admin_keyboard():
     maintenance = get_setting("maintenance", "0") == "1"
     maintenance_label = "🟢 تعطيل وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
@@ -2180,6 +2209,7 @@ def admin_keyboard():
             InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0"),
         ],
         [InlineKeyboardButton("👨‍💻 الموظفون الذكيون", callback_data="admin_employees")],
+        [InlineKeyboardButton("📋 سجل مهام الموظفين", callback_data="admin_tasks:0")],
         [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant")],
         [InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
         [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="admin_roadmap")],
@@ -2295,7 +2325,15 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             await safe_edit(query, "تعذر تنفيذ العملية حاليًا. تم إرسال تقرير إلى الإدارة.")
         return
 
-    if data == "admin_employees":
+    if data.startswith("admin_tasks:"):
+        try:
+            page = max(0, int(data.split(":", 1)[1]))
+        except ValueError:
+            page = 0
+        txt, kb = employee_tasks_page(page)
+        await safe_edit(query, txt, reply_markup=kb)
+
+    elif data == "admin_employees":
         buttons = [[InlineKeyboardButton(f"{'🟢' if employee_enabled(k) else '🔴'} {n}", callback_data=f"admin_employee_toggle:{k}")] for k,n,_ in AI_EMPLOYEES]
         buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
         await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
