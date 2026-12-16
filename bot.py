@@ -2060,6 +2060,19 @@ def employee_board():
     return "\n\n".join(out)
 
 
+
+def roadmap_admin_keyboard():
+    with db_connect() as con:
+        rows = con.execute("SELECT id,title,status FROM roadmap ORDER BY id").fetchall()
+    labels = {"planned": "🗓 مخطط", "in_progress": "🔄 قيد التنفيذ", "done": "✅ مكتمل"}
+    buttons = [[InlineKeyboardButton(
+        f"{labels.get(status,status)} · {title[:35]}",
+        callback_data=f"admin_roadmap_status:{rid}",
+    )] for rid, title, status in rows]
+    buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+    return InlineKeyboardMarkup(buttons)
+
+
 def roadmap_text():
     with db_connect() as con:
         rows = con.execute("SELECT title,details,status FROM roadmap ORDER BY id").fetchall()
@@ -2251,6 +2264,8 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     record_user(update.effective_user)
     context.user_data.pop("admin_action", None)
+    context.user_data.pop("owner_assistant", None)
+    context.user_data.pop("assistant_history", None)
     await send_brand_photo(
         update.effective_message,
         "brand_sheet.jpg",
@@ -2380,7 +2395,23 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query,"✅ تمت مراجعة الرأي.\n\n"+txt,reply_markup=kb)
 
     elif data == "admin_roadmap":
-        await safe_edit(query,roadmap_text(),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")]]))
+        await safe_edit(query,roadmap_text() + "\n\nاضغط على أي بند لتغيير حالته.",reply_markup=roadmap_admin_keyboard())
+
+    elif data.startswith("admin_roadmap_status:"):
+        try:
+            rid = int(data.split(":",1)[1])
+        except ValueError:
+            await safe_edit(query,"رقم الخطة غير صالح.",reply_markup=admin_keyboard())
+            return
+        with db_connect() as con:
+            row = con.execute("SELECT status FROM roadmap WHERE id=?",(rid,)).fetchone()
+            if not row:
+                await safe_edit(query,"بند الخطة غير موجود.",reply_markup=roadmap_admin_keyboard())
+                return
+            next_status = {"planned":"in_progress","in_progress":"done","done":"planned"}.get(row[0],"planned")
+            con.execute("UPDATE roadmap SET status=? WHERE id=?",(next_status,rid))
+        audit("roadmap_status",f"roadmap_id={rid}; status={next_status}",update.effective_user.id)
+        await safe_edit(query,roadmap_text() + "\n\nتم تحديث الحالة. اضغط على بند آخر أو ارجع.",reply_markup=roadmap_admin_keyboard())
 
     elif data == "admin_assistant":
         context.user_data["owner_assistant"]=True
@@ -4042,7 +4073,8 @@ def main():
         ):
             await ask_channel_subscription(update.effective_message)
             return
-        for key in ("admin_action", "broadcast_text", "credential_step", "username"):
+        for key in ("admin_action", "broadcast_text", "credential_step", "username",
+                    "feedback_step", "owner_assistant", "assistant_history"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
             "╭━━ ✦ QUREO META ✦ ━━╮\n"
