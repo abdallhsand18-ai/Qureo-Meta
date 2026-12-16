@@ -1269,7 +1269,7 @@ async def show_research_review(message, data):
 # =========================================================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
-GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image").strip()
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3").strip()
 PROJECT_START_DATE = "8 December 2026"
 PROJECT_END_DATE = "29 March 2027"
 
@@ -1462,32 +1462,35 @@ Writing and evidence requirements:
 
 
 def generate_gemini_image(prompt: str):
-    """Generate one image through Gemini Developer API; returns (bytes, mime_type)."""
+    """Generate one image through the current Gemini Interactions API."""
     if not GEMINI_API_KEY:
         raise RuntimeError("مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
     prompt = (prompt or "").strip()
     if len(prompt) < 5 or len(prompt) > 1800:
         raise RuntimeError("وصف الصورة يجب أن يكون من 5 إلى 1800 حرف.")
     payload = {
-        "contents": [{"parts": [{"text": (
+        "model": GEMINI_IMAGE_MODEL,
+        "input": (
             "Create one polished, high-quality image from this user brief. "
             "Do not add captions, watermarks, logos, or extra text unless explicitly requested.\n\n"
             + prompt
-        )}]}],
-        "generationConfig": {
-            "responseModalities": ["IMAGE"],
-            "imageConfig": {"aspectRatio": "1:1", "imageSize": "1K"},
-            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+        ),
+        "response_format": {
+            "type": "image",
+            "mime_type": "image/png",
+            "aspect_ratio": "1:1",
+            "image_size": "1K",
         },
     }
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        + GEMINI_IMAGE_MODEL + ":generateContent"
-    )
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY,
+            "Api-Revision": "2026-05-20",
+        },
         method="POST",
     )
     try:
@@ -1498,17 +1501,26 @@ def generate_gemini_image(prompt: str):
         raise RuntimeError(
             f"Gemini Image API رفض الطلب (HTTP {exc.code}): {detail}"
         ) from exc
-    candidates = result.get("candidates") or []
-    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
-    for part in parts:
-        inline = part.get("inlineData") or part.get("inline_data") or {}
-        encoded = inline.get("data")
-        if encoded:
-            mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-            return base64.b64decode(encoded), mime
-    feedback = result.get("promptFeedback") or {}
-    block = feedback.get("blockReason") or "لم تُرجع الخدمة جزء صورة."
-    raise RuntimeError(f"لم يتم إنشاء الصورة. السبب: {block}")
+
+    output_image = result.get("output_image") or {}
+    encoded = output_image.get("data")
+    if not encoded:
+        # Defensive fallback for responses that expose image output as steps.
+        for step in result.get("steps") or []:
+            content = step.get("content") or []
+            for item in content:
+                if item.get("type") == "image" and item.get("data"):
+                    encoded = item["data"]
+                    break
+            if encoded:
+                break
+    if not encoded:
+        status = result.get("status", "unknown")
+        raise RuntimeError(
+            f"Gemini لم يُرجع صورة قابلة للتنزيل (حالة الطلب: {status})."
+        )
+    mime = output_image.get("mime_type") or "image/png"
+    return base64.b64decode(encoded), mime
 
 
 async def generate_and_send_owner_image(message, context, prompt: str):
