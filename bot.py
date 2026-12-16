@@ -1465,68 +1465,84 @@ Writing and evidence requirements:
 
 
 def generate_gemini_image(prompt: str):
-    """Generate one image through the current Gemini Interactions API.
-
-    Image output is kept temporary and sent directly to the requesting owner.
-    """
+    """Generate an image, falling back across configured Gemini image models."""
     if not GEMINI_IMAGE_API_KEY:
         raise RuntimeError("مفتاح GEMINI_IMAGE_API_KEY غير مضبوط في إعدادات الاستضافة.")
     prompt = (prompt or "").strip()
     if len(prompt) < 5 or len(prompt) > 1800:
         raise RuntimeError("وصف الصورة يجب أن يكون من 5 إلى 1800 حرف.")
-    payload = {
-        "model": GEMINI_IMAGE_MODEL,
-        "input": (
-            "Create one polished, high-quality image from this user brief. "
-            "Do not add captions, watermarks, logos, or extra text unless explicitly requested.\n\n"
-            + prompt
-        ),
-        "response_format": {
-            "type": "image",
-            "mime_type": "image/png",
-            "aspect_ratio": "1:1",
-            "image_size": "1K",
-        },
-    }
-    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_IMAGE_API_KEY,
-            "Api-Revision": "2026-05-20",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=300) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:900]
-        raise RuntimeError(
-            f"Gemini Image API رفض الطلب (HTTP {exc.code}): {detail}"
-        ) from exc
 
-    output_image = result.get("output_image") or {}
-    encoded = output_image.get("data")
-    if not encoded:
-        # Defensive fallback for responses that expose image output as steps.
-        for step in result.get("steps") or []:
-            content = step.get("content") or []
-            for item in content:
-                if item.get("type") == "image" and item.get("data"):
-                    encoded = item["data"]
-                    break
-            if encoded:
-                break
-    if not encoded:
-        status = result.get("status", "unknown")
-        raise RuntimeError(
-            f"Gemini لم يُرجع صورة قابلة للتنزيل (حالة الطلب: {status})."
+    fallback_setting = os.getenv(
+        "GEMINI_IMAGE_FALLBACK_MODELS",
+        "gemini-3.1-flash-lite-image,gemini-3.1-flash-image,gemini-2.5-flash-image",
+    )
+    models = []
+    for model in [GEMINI_IMAGE_MODEL, *fallback_setting.split(",")]:
+        model = model.strip()
+        if model and model not in models:
+            models.append(model)
+
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    errors = []
+    for model in models:
+        payload = {
+            "model": model,
+            "input": (
+                "Create one polished, high-quality image from this user brief. "
+                "Do not add captions, watermarks, logos, or extra text unless explicitly requested.\n\n"
+                + prompt
+            ),
+            "response_format": {
+                "type": "image",
+                "mime_type": "image/png",
+                "aspect_ratio": "1:1",
+                "image_size": "1K",
+            },
+        }
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": GEMINI_IMAGE_API_KEY,
+                "Api-Revision": "2026-05-20",
+            },
+            method="POST",
         )
-    mime = output_image.get("mime_type") or "image/png"
-    return base64.b64decode(encoded), mime
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:700]
+            errors.append(f"{model}: HTTP {exc.code}: {detail}")
+            # Try the next model for quota, rate-limit, or unavailable-model errors.
+            if exc.code in (400, 404, 429):
+                logger.warning("Gemini image model %s unavailable; trying fallback. HTTP %s", model, exc.code)
+                continue
+            raise RuntimeError(f"Gemini Image API رفض الطلب مع النموذج {model} (HTTP {exc.code}): {detail}") from exc
+
+        output_image = result.get("output_image") or {}
+        encoded = output_image.get("data")
+        if not encoded:
+            for step in result.get("steps") or []:
+                for item in step.get("content") or []:
+                    if item.get("type") == "image" and item.get("data"):
+                        encoded = item["data"]
+                        break
+                if encoded:
+                    break
+        if encoded:
+            mime = output_image.get("mime_type") or "image/png"
+            logger.info("Gemini image generated successfully with model %s", model)
+            return base64.b64decode(encoded), mime, model
+
+        errors.append(f"{model}: Gemini لم يُرجع بيانات صورة.")
+    raise RuntimeError(
+        "تعذر إنشاء الصورة بكل النماذج المتاحة. النماذج التي تمت تجربتها: "
+        + ", ".join(models)
+        + ". التفاصيل: "
+        + " | ".join(errors)[-1800:]
+    )
 
 
 async def generate_and_send_owner_image(message, context, prompt: str):
@@ -1534,7 +1550,7 @@ async def generate_and_send_owner_image(message, context, prompt: str):
     status = await message.reply_text("🎨 جاري تجهيز الصورة بالذكاء الاصطناعي...")
     path = None
     try:
-        image_bytes, mime_type = await asyncio.to_thread(generate_gemini_image, prompt)
+        image_bytes, mime_type, used_image_model = await asyncio.to_thread(generate_gemini_image, prompt)
         suffix = ".jpg" if "jpeg" in mime_type else ".png"
         with tempfile.NamedTemporaryFile(prefix="qureo_ai_image_", suffix=suffix, delete=False) as temp:
             temp.write(image_bytes)
@@ -1544,7 +1560,7 @@ async def generate_and_send_owner_image(message, context, prompt: str):
                 photo=photo,
                 caption="✨ تم إنشاء الصورة بواسطة Qureo Meta.",
             )
-        audit("owner_image_generated", f"model={GEMINI_IMAGE_MODEL}", message.from_user.id)
+        audit("owner_image_generated", f"model={used_image_model}", message.from_user.id)
         try:
             await status.delete()
         except Exception:
