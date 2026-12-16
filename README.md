@@ -12,7 +12,7 @@ Set these in the hosting provider's **Secrets / Environment Variables** section.
 Optional settings:
 
 - `GEMINI_MODEL`: text model for Gemini requests (default: `gemini-3.8-flash`).
-- `GEMINI_IMAGE_MODEL`: image model (default: `gemini-3.1-flash-image`).
+- `GEMINI_IMAGE_MODEL`: image model (default: `gemini-nano-banana-3`).
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
 - `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
