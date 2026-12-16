@@ -52,3 +52,10 @@ python bot.py
 ```
 
 The Dockerfile installs the Python dependencies and Chrome for Playwright. Configure the required environment variables in the host before starting the service. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
+
+
+## Lesson and practice solver
+
+The session assistant exposes lesson navigation and a Gemini-powered practice solver for visible lesson activities. The solver reads the current page, maps visible multiple-choice, text, and dropdown controls, and uses only a clearly labelled check-answer button. It reports success only when the page exposes a positive result signal. It does not claim that a chapter is complete based only on filled answers. Exam, quiz, and assessment-like pages are excluded. Existing browser login, session handling, progress inspection, and lesson-file download features remain in place.
+
+The actual QUREO and SPX page layouts can change. Verify the selectors and platform feedback against a real lesson page before relying on automated results; a missing or ambiguous control is reported as unverified rather than treated as success.
