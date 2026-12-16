@@ -1462,7 +1462,10 @@ Writing and evidence requirements:
 
 
 def generate_gemini_image(prompt: str):
-    """Generate one image through the current Gemini Interactions API."""
+    """Generate one image through the current Gemini Interactions API.
+
+    Image output is kept temporary and sent directly to the requesting owner.
+    """
     if not GEMINI_API_KEY:
         raise RuntimeError("مفتاح GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
     prompt = (prompt or "").strip()
