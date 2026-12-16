@@ -1,3 +1,2 @@
-"""hello"""
-class LessonSolverError(RuntimeError):
-    pass
+def ok():
+    return 'yes?'
