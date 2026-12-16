@@ -71,6 +71,7 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
+CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
 
 logging.basicConfig(
@@ -823,10 +824,22 @@ MAX_DISCOVERED_FILES = 8
 DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
 
 
+def session_files_keyboard(items):
+    rows = []
+    for index, item in enumerate(items[:MAX_DISCOVERED_FILES]):
+        label = (item.get("label") or f"ملف {index + 1}").strip()[:38]
+        rows.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
+    rows.append([InlineKeyboardButton("🔄 البحث عن ملفات أخرى", callback_data="scan_files")])
+    rows.append([
+        InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
+        InlineKeyboardButton("⌂ القائمة الرئيسية", callback_data="restart"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 def session_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🤖 مساعد QUREO الذكي", callback_data="qassist_home")],
-        [InlineKeyboardButton("🗂️ استكشاف ملفات الدروس", callback_data="scan_files")],
+        [InlineKeyboardButton("📥 البحث عن ملفات الدروس وتحميلها", callback_data="scan_files")],
         [
             InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
             InlineKeyboardButton("⌂ القائمة الرئيسية", callback_data="restart"),
@@ -1926,6 +1939,10 @@ def db_connect():
     connection.execute("""CREATE TABLE IF NOT EXISTS assistant_notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,user_id INTEGER NOT NULL,
         question TEXT NOT NULL,answer TEXT NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS channel_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,caption TEXT NOT NULL,
+        video_script TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'draft',
+        created_by INTEGER NOT NULL,created_at TEXT NOT NULL,published_at TEXT)""")
     connection.commit()
     try:
         yield connection
@@ -2029,6 +2046,7 @@ AI_EMPLOYEES = [
     ("customers", "موظف خدمة العملاء", "صياغة ردود واستفسارات المستخدمين"),
     ("feedback", "موظف آراء المستخدمين", "تحليل الشكاوى والاقتراحات"),
     ("development", "موظف التطوير", "تحويل الاحتياجات إلى خطط ومهام"),
+    ("channel", "موظف القناة والتسويق", "إعلانات التطوير والعروض والفيديوهات وتحليل التفاعل"),
 ]
 EMPLOYEE_MAP = {k: (n, d) for k, n, d in AI_EMPLOYEES}
 EMPLOYEE_ALIASES = {
@@ -2037,6 +2055,7 @@ EMPLOYEE_ALIASES = {
     "review": ("review", "المراجعة"), "support": ("support", "الدعم"),
     "customers": ("customers", "العملاء"), "feedback": ("feedback", "الآراء"),
     "development": ("development", "التطوير"),
+    "channel": ("channel", "القناة", "التسويق", "العروض"),
 }
 
 
@@ -2081,6 +2100,144 @@ def initialize_staff_db():
                 "INSERT INTO roadmap(title,details,status,created_at) VALUES(?,?,?,?)",
                 [(a, b, c, now) for a, b, c in seeds],
             )
+
+
+
+
+def channel_admin_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛠 إعلان عن آخر تطوير", callback_data="admin_channel_draft:update")],
+        [InlineKeyboardButton("🎁 تجهيز عرض أو حملة", callback_data="admin_channel_draft:offer")],
+        [InlineKeyboardButton("🎬 إنشاء فيديو تحديث", callback_data="admin_channel_draft:video")],
+        [InlineKeyboardButton("📋 آخر المسودات", callback_data="admin_channel_drafts")],
+        [InlineKeyboardButton("📈 نمو القناة وخطة التفاعل", callback_data="admin_channel_growth")],
+        [InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")],
+    ])
+
+
+def save_channel_draft(kind, caption, script, user_id):
+    now = datetime.now(timezone.utc).isoformat()
+    with db_connect() as con:
+        cur = con.execute(
+            "INSERT INTO channel_posts(kind,caption,video_script,status,created_by,created_at) "
+            "VALUES(?,?,?,'draft',?,?)",
+            (kind, caption[:3500], script[:6000], user_id, now),
+        )
+        return cur.lastrowid
+
+
+def channel_draft_text(post_id):
+    with db_connect() as con:
+        row = con.execute(
+            "SELECT kind,caption,video_script,status FROM channel_posts WHERE id=?",
+            (post_id,),
+        ).fetchone()
+    if not row:
+        return "المسودة غير موجودة.", None
+    kind, caption, script, status = row
+    label = {"update":"تحديث تطوير","offer":"عرض","video":"فيديو تحديث"}.get(kind, kind)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ موافقة ونشر في القناة", callback_data=f"admin_channel_publish:{post_id}")],
+        [InlineKeyboardButton("🗑 حذف المسودة", callback_data=f"admin_channel_discard:{post_id}")],
+        [InlineKeyboardButton("↩️ موظف القناة", callback_data="admin_channel")],
+    ]) if status == "draft" else InlineKeyboardMarkup([
+        [InlineKeyboardButton("↩️ موظف القناة", callback_data="admin_channel")]
+    ])
+    return f"📣 مسودة {label} #{post_id} | الحالة: {status}\n\n{caption}\n\n{script[:1800]}", keyboard
+
+
+def render_channel_video(script, output_path):
+    """Create a simple vertical MP4 from a short approved script."""
+    import numpy as np
+    import imageio.v2 as imageio
+    from PIL import Image, ImageDraw, ImageFont
+
+    lines = [x.strip(" -•\t") for x in script.splitlines() if x.strip()]
+    scenes = [
+        (x.split(":", 1)[1].strip() if x.lower().startswith("scene:") else x)
+        for x in lines
+        if not x.lower().startswith(("caption:", "الكابشن:", "الوصف:"))
+    ]
+    scenes = scenes[:5] or ["تحديث جديد من Qureo Meta", "تابع قناة Qureo4 لمعرفة كل جديد"]
+    font_path = next((p for p in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    ) if os.path.exists(p)), None)
+    if not font_path:
+        raise RuntimeError("لم يتم العثور على خط عربي لإنشاء الفيديو.")
+    font = ImageFont.truetype(font_path, 42)
+    small = ImageFont.truetype(font_path, 27)
+    def shape(text):
+        try:
+            return get_display(arabic_reshaper.reshape(text))
+        except Exception:
+            return text
+    with imageio.get_writer(output_path, fps=8, codec="libx264", quality=7, macro_block_size=16) as writer:
+        for scene in scenes:
+            for frame_no in range(16):
+                img = Image.new("RGB", (720, 1280), (18, 28, 48))
+                draw = ImageDraw.Draw(img)
+                draw.rounded_rectangle((42, 80, 678, 1200), radius=38, outline=(55, 180, 210), width=5)
+                draw.text((360, 185), shape("QUREO META"), font=small, fill=(80, 220, 235), anchor="mm")
+                wrapped = []
+                current = ""
+                for word in scene[:180].split():
+                    trial = (current + " " + word).strip()
+                    if draw.textbbox((0,0), shape(trial), font=font)[2] > 560 and current:
+                        wrapped.append(current)
+                        current = word
+                    else:
+                        current = trial
+                if current:
+                    wrapped.append(current)
+                y = 510 - len(wrapped) * 30
+                for line in wrapped[:7]:
+                    draw.text((360, y), shape(line), font=font, fill=(255,255,255), anchor="mm")
+                    y += 78
+                draw.text((360, 1080), shape("تابعونا على @Qureo4"), font=small, fill=(170,210,225), anchor="mm")
+                writer.append_data(np.asarray(img))
+    return output_path
+
+
+async def create_channel_draft(message, context, kind, brief, user_id):
+    labels = {"update": "إعلان تطوير", "offer": "عرض تسويقي", "video": "فيديو تحديث"}
+    await message.reply_text("⏳ موظف القناة يجهز المحتوى...")
+    prompt = (
+        "أنت مدير محتوى وتسويق لقناة تعليمية اسمها Qureo4 مرتبطة ببوت Qureo Meta. "
+        "اكتب محتوى صادقًا وجذابًا بالعربية المصرية الواضحة دون مبالغة أو وعود غير مثبتة. "
+        "لا تخترع خصومات أو أسعارًا أو ميزات غير مذكورة. لا تشترِ متابعين ولا تقترح سبام.\n"
+        f"نوع المحتوى: {labels[kind]}\nتفاصيل الإدارة: {brief}\n"
+        "أخرج بالضبط: سطر يبدأ CAPTION: لنص منشور Telegram مع دعوة طبيعية للانضمام، "
+        "ثم 3 إلى 5 أسطر تبدأ SCENE: نصوص قصيرة لمشاهد فيديو عمودي. "
+        "اجعل المنشور مناسبًا للنسخ والنشر، واذكر ما يحتاج تأكيدًا بين أقواس بدل اختلاقه."
+    )
+    try:
+        generated = await asyncio.to_thread(gemini_text, prompt, 1300)
+        caption_lines = [x.split(":",1)[1].strip() for x in generated.splitlines()
+                         if x.strip().upper().startswith("CAPTION:")]
+        caption = "\n".join(caption_lines).strip() or generated[:3000]
+        script = "\n".join(x.strip() for x in generated.splitlines()
+                            if x.strip().upper().startswith("SCENE:"))
+        if not script:
+            script = generated
+        post_id = save_channel_draft(kind, caption, script, user_id)
+        preview, markup = channel_draft_text(post_id)
+        if kind == "video":
+            video_path = os.path.join(tempfile.gettempdir(), f"qureo_channel_{post_id}.mp4")
+            try:
+                await asyncio.to_thread(render_channel_video, script, video_path)
+                CHANNEL_VIDEO_FILES[post_id] = video_path
+                with open(video_path, "rb") as video:
+                    await message.reply_video(video=video, caption=f"🎬 معاينة الفيديو #{post_id}")
+            except Exception as video_exc:
+                logger.warning("Channel video render failed: %s", type(video_exc).__name__)
+                await message.reply_text("⚠️ جهزت نص الفيديو، لكن تعذر إخراج MP4 على الاستضافة الحالية. المسودة النصية محفوظة.")
+        await message.reply_text(preview[:3900], reply_markup=markup)
+        audit("channel_draft_created", f"id={post_id}; kind={kind}", user_id)
+    except Exception as exc:
+        await notify_admin_diagnostic(context.bot, "موظف القناة - إعداد محتوى", exc,
+            state="تعذر إعداد مسودة تسويقية")
+        await message.reply_text("⚠️ تعذر إعداد المحتوى حاليًا. راجع إعداد Gemini وحصته أو تقرير الإدارة.")
 
 
 def employee_enabled(key):
@@ -2192,6 +2349,26 @@ async def assign_employee_task(key, task, user_id, message, context):
                     (status, result[:11000], datetime.now(timezone.utc).isoformat(), task_id))
     audit("employee_task_" + status, f"task_id={task_id}; employee={key}", user_id)
     await message.reply_text(f"{'✅' if status == 'done' else '⚠️'} تقرير {name} · #{task_id}\n\n{result[:3300]}")
+    if key == "development" and status == "done":
+        try:
+            prompt = (
+                "حوّل تقرير التطوير التالي إلى منشور تحديث لقناة Qureo4. "
+                "لا تضف ميزة غير مثبتة ولا تذكر أنها نُشرت للمستخدمين ما لم يقل التقرير ذلك. "
+                "اكتب سطر CAPTION: ثم 3 أسطر SCENE: قصيرة لفيديو.\n\n"
+                f"المهمة: {task}\nالنتيجة: {result[:3000]}"
+            )
+            draft = await asyncio.to_thread(gemini_text, prompt, 900)
+            caption = "\n".join(x.split(":",1)[1].strip() for x in draft.splitlines()
+                                 if x.strip().upper().startswith("CAPTION:")) or draft[:2500]
+            script = "\n".join(x.strip() for x in draft.splitlines()
+                                if x.strip().upper().startswith("SCENE:"))
+            post_id = save_channel_draft("update", caption, script or draft, user_id)
+            preview, markup = channel_draft_text(post_id)
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text="📣 موظف القناة جهّز مسودة تلقائية من مهمة التطوير المكتملة:\n\n" + preview[:3000],
+                reply_markup=markup)
+        except Exception as channel_error:
+            logger.warning("Auto channel draft from development failed: %s", type(channel_error).__name__)
 
 
 async def owner_assistant_reply(message, context, user_id):
@@ -2297,6 +2474,7 @@ def admin_keyboard():
          InlineKeyboardButton("📋 سجل المهام", callback_data="admin_tasks:0")],
         [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant"),
          InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
+        [InlineKeyboardButton("📣 موظف القناة والتسويق", callback_data="admin_channel")],
         [InlineKeyboardButton("🚀 خطة التطوير", callback_data="admin_roadmap"),
          InlineKeyboardButton("🎛️ الخدمات", callback_data="admin_features")],
         [InlineKeyboardButton("⚙️ السرعة والأداء", callback_data="admin_speed"),
@@ -2375,6 +2553,122 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data == "admin_channel_growth":
+        try:
+            members = await context.bot.get_chat_member_count(chat_id=CHANNEL_USERNAME)
+            prompt = (
+                "ضع خطة نمو عضوي لمدة 7 أيام لقناة تعليمية مصرية اسمها Qureo4. "
+                "ركز على منشورات مفيدة، أسئلة تفاعلية، عروض واضحة، فيديوهات قصيرة، ودعوة غير مزعجة للمشاركة. "
+                "لا تقترح شراء متابعين أو سبام أو وعود غير حقيقية. "
+                "اجعل كل يوم فكرة منشور ووسيلة تفاعل ونداء إجراء قصير."
+            )
+            plan = await asyncio.to_thread(gemini_text, prompt, 1100)
+            await safe_edit(query,
+                f"📈 تقرير نمو القناة\n\nعدد المشتركين الحالي: {members}\n"
+                "ملاحظة: Telegram Bot API لا يتيح للبوت قياس مشاهدات المنشورات أو مصادر اكتساب الأعضاء بدقة.\n\n"
+                + plan[:2600],
+                reply_markup=channel_admin_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "موظف القناة - قياس النمو", exc,
+                state="تعذر قراءة عدد المشتركين أو إعداد خطة التفاعل")
+            await safe_edit(query,
+                "⚠️ تعذر قراءة إحصائيات القناة. تأكد أن البوت عضو/مشرف في @Qureo4 وأن Gemini متاح.",
+                reply_markup=channel_admin_keyboard())
+        return
+
+    if data == "admin_channel":
+        await safe_edit(query,
+            "📣 موظف القناة والتسويق\n\n"
+            "يجهز إعلانات التطوير والعروض ونصوص الفيديوهات، ويصنع معاينة MP4 عند توفر أدوات الفيديو. "
+            "لن ينشر أي شيء إلا بعد موافقتك.",
+            reply_markup=channel_admin_keyboard())
+        return
+
+    if data.startswith("admin_channel_draft:"):
+        kind = data.split(":", 1)[1]
+        if kind not in {"update", "offer", "video"}:
+            await safe_edit(query, "نوع المحتوى غير معروف.", reply_markup=channel_admin_keyboard())
+            return
+        context.user_data["channel_draft_kind"] = kind
+        prompts = {
+            "update": "اكتب ما الذي تم تطويره أو تغييره، وما الذي أصبح متاحًا للمستخدمين.",
+            "offer": "اكتب تفاصيل العرض المؤكدة: الخدمة والسعر والمدة والشروط إن وجدت.",
+            "video": "اكتب التطوير أو الفكرة التي تريد تحويلها إلى فيديو قصير.",
+        }
+        await safe_edit(query, prompts[kind] + "\n\nاكتب /cancel للإلغاء.")
+        return
+
+    if data == "admin_channel_drafts":
+        with db_connect() as con:
+            rows = con.execute(
+                "SELECT id,kind,status,caption FROM channel_posts ORDER BY id DESC LIMIT 8"
+            ).fetchall()
+        if not rows:
+            await safe_edit(query, "لا توجد مسودات للقناة حتى الآن.", reply_markup=channel_admin_keyboard())
+            return
+        buttons = [[InlineKeyboardButton(
+            f"#{pid} · {kind} · {status}", callback_data=f"admin_channel_view:{pid}"
+        )] for pid,kind,status,_ in rows]
+        buttons.append([InlineKeyboardButton("↩️ موظف القناة", callback_data="admin_channel")])
+        await safe_edit(query, "📋 آخر مسودات القناة:", reply_markup=InlineKeyboardMarkup(buttons))
+        return
+
+    if data.startswith("admin_channel_view:"):
+        try: post_id = int(data.split(":",1)[1])
+        except ValueError: post_id = 0
+        preview, markup = channel_draft_text(post_id)
+        await safe_edit(query, preview[:3900], reply_markup=markup)
+        return
+
+    if data.startswith("admin_channel_discard:"):
+        try: post_id = int(data.split(":",1)[1])
+        except ValueError: post_id = 0
+        with db_connect() as con:
+            con.execute("UPDATE channel_posts SET status='discarded' WHERE id=? AND status='draft'", (post_id,))
+        CHANNEL_VIDEO_FILES.pop(post_id, None)
+        audit("channel_draft_discarded", str(post_id), update.effective_user.id)
+        await safe_edit(query, "🗑 تم حذف المسودة.", reply_markup=channel_admin_keyboard())
+        return
+
+    if data.startswith("admin_channel_publish:"):
+        try: post_id = int(data.split(":",1)[1])
+        except ValueError: post_id = 0
+        with db_connect() as con:
+            row = con.execute(
+                "SELECT kind,caption,video_script,status FROM channel_posts WHERE id=?", (post_id,)
+            ).fetchone()
+        if not row or row[3] != "draft":
+            await safe_edit(query, "المسودة غير موجودة أو سبق التعامل معها.", reply_markup=channel_admin_keyboard())
+            return
+        kind, caption, script, _ = row
+        try:
+            video_path = CHANNEL_VIDEO_FILES.get(post_id)
+            if kind == "video":
+                if not video_path or not os.path.exists(video_path):
+                    video_path = os.path.join(tempfile.gettempdir(), f"qureo_channel_{post_id}.mp4")
+                    await asyncio.to_thread(render_channel_video, script, video_path)
+                    CHANNEL_VIDEO_FILES[post_id] = video_path
+                with open(video_path, "rb") as video:
+                    await context.bot.send_video(chat_id=CHANNEL_USERNAME, video=video,
+                        caption=caption[:1000], supports_streaming=True)
+            else:
+                await context.bot.send_message(chat_id=CHANNEL_USERNAME, text=caption[:4000],
+                    disable_web_page_preview=False)
+            with db_connect() as con:
+                con.execute(
+                    "UPDATE channel_posts SET status='published',published_at=? WHERE id=? AND status='draft'",
+                    (datetime.now(timezone.utc).isoformat(), post_id),
+                )
+            audit("channel_post_published", f"id={post_id}; kind={kind}", update.effective_user.id)
+            await safe_edit(query, "✅ تم النشر في قناة @Qureo4.", reply_markup=channel_admin_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "نشر محتوى قناة Qureo4", exc,
+                state="فشل نشر المسودة؛ تأكد أن البوت مشرف ولديه صلاحية النشر")
+            await safe_edit(query,
+                "⚠️ لم يتم النشر. تأكد أن البوت مشرف في القناة ولديه صلاحية نشر الرسائل والفيديوهات.",
+                reply_markup=channel_admin_keyboard())
+        return
 
     if data.startswith("admin_research_accept:") or data.startswith("admin_research_reject:"):
         action, raw_id = data.split(":", 1)
@@ -3601,6 +3895,22 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if context.user_data.get("owner_assistant") and is_admin(update):
         await owner_assistant_reply(message,context,user_id)
         return
+    channel_kind = context.user_data.get("channel_draft_kind")
+    if channel_kind:
+        if not is_admin(update):
+            context.user_data.pop("channel_draft_kind", None)
+            return
+        brief = (message.text or "").strip()
+        if brief.casefold() in ("/cancel", "إلغاء"):
+            context.user_data.pop("channel_draft_kind", None)
+            await message.reply_text("تم إلغاء إعداد محتوى القناة.", reply_markup=admin_keyboard())
+            return
+        if len(brief) < 5 or len(brief) > 1800:
+            await message.reply_text("اكتب تفاصيل من 5 إلى 1800 حرف، أو /cancel للإلغاء.")
+            return
+        context.user_data.pop("channel_draft_kind", None)
+        await create_channel_draft(message, context, channel_kind, brief, user_id)
+        return
     employee_key = context.user_data.get("employee_task_step")
     if employee_key:
         if not is_admin(update):
@@ -3780,6 +4090,20 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 user_id, username, password, selected_course
             )
             if result["ok"]:
+                live_session = SESSIONS.get(user_id)
+                discovered = []
+                if live_session and live_session.get("page"):
+                    try:
+                        discovered = await discover_downloadable_files(live_session["page"])
+                        live_session["download_items"] = discovered
+                    except Exception as scan_error:
+                        logger.warning("Initial QUREO file scan failed: %s", type(scan_error).__name__)
+                login_markup = session_files_keyboard(discovered) if discovered else session_menu_keyboard()
+                login_note = (
+                    f"\n\n📥 تم العثور على {len(discovered)} ملف/ملفات درس جاهزة للتحميل."
+                    if discovered else
+                    "\n\nلم تظهر ملفات مباشرة في الصفحة الأولى. افتح صفحة الدرس ثم اضغط «البحث عن ملفات الدروس وتحميلها»."
+                )
                 await send_brand_photo(
                     status_message,
                     "completion.jpg",
@@ -3787,10 +4111,10 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "📚 الكورس المختار: "
                     f"{COURSE_NAMES.get(context.user_data.get('course'), 'غير محدد')}\n"
                     f"🌐 المتصفح: {result.get('browser', 'غير معروف')}\n\n"
-                    "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت.\n"
-                    "يمكنك متابعة الخطوات المتاحة من الأزرار بالأسفل.",
+                    "🔐 جلسة المتصفح محفوظة مؤقتًا أثناء تشغيل البوت."
+                    + login_note,
                     parse_mode="Markdown",
-                    reply_markup=session_menu_keyboard(),
+                    reply_markup=login_markup,
                 )
                 try:
                     await status_message.delete()
