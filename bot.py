@@ -1212,6 +1212,8 @@ async def show_research_review(message, data):
 # =========================================================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+PROJECT_START_DATE = "8 December 2026"
+PROJECT_END_DATE = "29 March 2027"
 
 
 def shape_arabic(value):
@@ -1283,26 +1285,27 @@ Team members and suggested roles:
 {team}
 
 Follow these eight sections in this exact order. Start each section heading with ##:
-1) Why the team chose the research question.
-2) Connection to the subject curriculum and learning outcomes.
-3) Distribution of sub-questions and research perspectives among team members.
-4) Research tools and applied methodology: document analysis, teacher interview, and field survey.
-5) Research introduction.
-6) Main research content: a separate connected section for each student, using the student's name, perspective, sub-question, and answer. End each student's section with a source record containing author, title, volume/part, and page numbers when verified.
-7) Conclusion: answer the main question and clearly separate theoretical findings from actual field findings.
-8) References and bibliography.
+1) Why the team chose the research question: explain its importance, relevance, and expected value.
+2) Connection to the subject curriculum and learning outcomes: identify the relevant concepts and explain the link.
+3) Team plan and distribution: provide a clear table assigning each named member a distinct sub-question, task, and deliverable. Add a dated project schedule that starts on 8 December 2026 and ends on 29 March 2027, with realistic milestones, review points, and final submission preparation.
+4) Research tools and applied methodology: explain document analysis, source evaluation, teacher interview, and field survey; distinguish planned methods from completed work.
+5) Research introduction: context, problem statement, main question, objectives, scope, key definitions, and research limits.
+6) Main research content: a separate connected and substantial section for each student, using the student's name, perspective, sub-question, evidence, explanation, and direct answer. Include relevant causes, effects, examples, and at least two meaningful comparison tables with explicit criteria and interpretation. End each student's section with a source record containing author, title, volume/part, and page numbers only when verified.
+7) Conclusion: answer the main question and every sub-question, synthesize the evidence, distinguish theoretical findings from actual field findings, and provide practical recommendations and limitations.
+8) References and bibliography: consistent citation style, complete verified bibliographic details, and no fabricated entries.
 
 Writing and evidence requirements:
-- Write approximately 2500–3200 words in English only.
+- Write a complete, detailed research draft of approximately 2500–3200 words in English only.
 - Give every team member a distinct but connected perspective and sub-question.
 - Never invent references, authors, page numbers, interview answers, survey results, percentages, experiments, or statistics.
 - Where a verified citation is unavailable, write [Add a verified source and page number]. For field findings not yet collected, write [Complete after conducting the fieldwork].
-- Include five proposed teacher-interview questions and blank fields for date, teacher name, and consent.
-- Include five survey questions and an empty results table for counts and percentages. State: percentage = number of responses ÷ total responses × 100.
-- Include well-formatted Markdown tables for team roles/sub-questions, at least two genuine topic-comparison tables, field-survey results (blank until collected), and references.
-- Every comparison table must state its criteria and explain the meaning of the comparison. Never invent measurements or survey results.
-- Answer the main research question and every sub-question directly; define key terms, explain causes and effects, discuss limitations, and give evidence-based recommendations.
-- Use numbered subsections, informative headings, transitions, and a concise evidence-based conclusion.
+- Include five proposed teacher-interview questions and blank fields for date, teacher name, consent, and actual answers.
+- Include five clear survey questions and an empty results table for counts and percentages. State: percentage = number of responses ÷ total responses × 100.
+- Include well-formatted Markdown tables for team roles/sub-questions/deliverables, the dated project timeline, at least two topic-comparison tables, field-survey results (blank until collected), and references.
+- Every comparison table must state its criteria, evidence basis, and explain the meaning of the comparison. Never invent measurements or survey results.
+- Answer the main research question and every sub-question directly; define key terms, explain causes and effects, compare alternatives, discuss limitations, and give evidence-based recommendations.
+- Use numbered subsections, informative headings, transitions, a coherent argument, and a concise evidence-based conclusion.
+- The project period is fixed: start 8 December 2026; completion and submission deadline 29 March 2027. Keep all proposed milestones within these dates and do not alter them.
 - Do not claim that this template is officially approved by the Ministry. Tell students to verify the current requirements with their teacher and school.
 - For the programming pathway, include a practical website plan of 5–6 pages; do not claim that an unbuilt website is attached.
 - Add an AI-use disclosure explaining that Gemini assisted with the draft and that students are responsible for reviewing facts and sources.
@@ -1321,24 +1324,25 @@ Writing and evidence requirements:
 {team}
 
 متطلبات الإخراج — التزم بالترتيب:
-- اكتب بالعربية الفصحى من 2500 إلى 3200 كلمة تقريبًا.
+- اكتب بحثًا عربيًا فصيحًا متكاملًا ومفصلًا من 2500 إلى 3200 كلمة تقريبًا.
 - استخدم الأقسام الثمانية التالية حرفيًا وبالترتيب، وكل عنوان يبدأ بـ ##:
-1) سبب اختيار المجموعة للسؤال البحثي.
-2) صلة المشروع بالمقرر ونواتج التعلم.
-3) توزيع الأسئلة الفرعية وزوايا البحث على أعضاء الفريق.
-4) أدوات البحث والمنهجية التطبيقية: تحليل الوثائق، مقابلة المعلم، استبيان ميداني.
-5) مقدمة البحث.
-6) المادة العلمية: محور مستقل لكل طالب باسمه وزاويته وسؤاله الفرعي وإجابته، وينتهي بتوثيق المؤلف والعنوان والجزء والصفحات.
-7) الخاتمة: إجابة السؤال الرئيسي مع فصل النتائج النظرية عن الميدانية الفعلية.
-8) قائمة المصادر والمراجع.
+1) سبب اختيار المجموعة للسؤال البحثي: أهميته وصلته بالواقع والقيمة المتوقعة.
+2) صلة المشروع بالمقرر ونواتج التعلم: المفاهيم المرتبطة وشرح الصلة.
+3) خطة الفريق وتوزيع العمل: جدول يحدد لكل عضو سؤالًا فرعيًا ومهمة ومخرجًا واضحًا، مع جدول زمني بمراحل واقعية يبدأ 8 ديسمبر 2026 وينتهي 29 مارس 2027، ويتضمن المراجعة والتجهيز للتسليم.
+4) أدوات البحث والمنهجية التطبيقية: تحليل الوثائق وتقييم المصادر ومقابلة المعلم والاستبيان الميداني، مع التمييز بين المخطط والمنفذ فعليًا.
+5) مقدمة البحث: السياق ومشكلة البحث والسؤال الرئيسي والأهداف والحدود والتعريفات الأساسية.
+6) المادة العلمية: محور مستقل ومفصل لكل طالب باسمه وزاويته وسؤاله الفرعي والأدلة والتفسير والإجابة المباشرة، مع الأسباب والنتائج والأمثلة وجدولين مقارنين حقيقيين على الأقل بمعايير واضحة وتفسير للنتائج، وينتهي كل محور بتوثيق المصادر المتحقق منها فقط.
+7) الخاتمة: إجابة السؤال الرئيسي وكل الأسئلة الفرعية، وتلخيص الأدلة، والفصل بين النتائج النظرية والنتائج الميدانية الفعلية، والتوصيات العملية والقيود.
+8) قائمة المصادر والمراجع: بيانات ببليوغرافية كاملة ومتسقة للمراجع التي تم التحقق منها فقط.
 - أنشئ لكل عضو زاوية وسؤالًا فرعيًا مختلفًا ومترابطًا مع السؤال الرئيسي.
 - ممنوع اختلاق المراجع أو أرقام الصفحات أو المقابلات أو نتائج الاستبيان أو النسب أو التجارب. ضع [يُستكمل بمرجع موثوق ورقم الصفحة] عند غياب التوثيق، و[تُملأ بعد التطبيق] للنتائج الميدانية غير المتاحة.
-- قدم 5 أسئلة مقابلة مقترحة للمعلم وخانات التاريخ والاسم والموافقة.
-- قدم 5 أسئلة استبيان وجدولًا فارغًا للعدد والنسبة، مع معادلة النسبة = عدد الإجابات ÷ إجمالي الإجابات × 100.
-- أدرج جداول Markdown واضحة لتوزيع الطلاب والأدوار والأسئلة الفرعية، وجدولين مقارنين على الأقل بمعايير مقارنة محددة، وجدول الاستبيان الفارغ، وجدول المراجع.
-- يجب أن يشرح النص معنى كل مقارنة، ويجيب مباشرة عن السؤال الرئيسي وكل سؤال فرعي، مع تعريف المصطلحات وتحليل الأسباب والنتائج والقيود والتوصيات المدعومة بالمصادر.
-- لا تختلق أرقامًا أو نتائج أو قياسات لإكمال الجداول؛ استخدم خانات فارغة عند غياب بيانات حقيقية.
-- استخدم عناوين فرعية مرقمة وانتقالات منطقية وخاتمة تستند إلى الأدلة.
+- قدم 5 أسئلة مقابلة مقترحة للمعلم وخانات التاريخ والاسم والموافقة والإجابات الفعلية.
+- قدم 5 أسئلة استبيان واضحة وجدولًا فارغًا للعدد والنسبة، مع معادلة النسبة = عدد الإجابات ÷ إجمالي الإجابات × 100.
+- أدرج جداول Markdown لتوزيع الطلاب والأدوار والأسئلة والمخرجات، والجدول الزمني المؤرخ، وجدولين مقارنين على الأقل، وجدول نتائج الاستبيان الفارغ، وجدول المراجع.
+- يجب أن يشرح النص معنى كل مقارنة ومعاييرها وأساسها، ويجيب مباشرة عن السؤال الرئيسي وكل سؤال فرعي، مع تعريف المصطلحات وتحليل الأسباب والنتائج والقيود والتوصيات المدعومة بالأدلة.
+- لا تختلق أرقامًا أو نتائج أو قياسات أو مقابلات أو مراجع لإكمال البحث؛ استخدم خانات واضحة للبيانات التي لم تُجمع بعد.
+- استخدم عناوين فرعية مرقمة وانتقالات منطقية وحجة مترابطة وخاتمة تستند إلى الأدلة.
+- فترة المشروع ثابتة: يبدأ 8 ديسمبر 2026 وينتهي ويُسلّم في 29 مارس 2027. اجعل جميع المراحل المقترحة داخل هذه الفترة ولا تغيّر التاريخين.
 - لا تدّع اعتماد الوزارة لهذا القالب؛ اطلب مراجعة المعلم والمدرسة للتعليمات الرسمية.
 - في مسار البرمجة، أدرج مخطط موقع تطبيقي من 5-6 صفحات دون الادعاء بإرفاق موقع غير منشأ.
 - أضف إفصاحًا عن استخدام Gemini وأن الفريق مسؤول عن المراجعة والتحقق.
@@ -1466,7 +1470,9 @@ def create_research_pdf(data, research_text):
             "student": "Student name",
             "role": "Suggested role",
             "teacher": "Supervising teacher: ........................................",
-            "date": "Submission date: March 2027",
+            "date": "Submission deadline: 29 March 2027",
+            "start_date": "Project start: 8 December 2026",
+            "end_date": "Project completion: 29 March 2027",
             "contents": "Table of Contents",
             "disclosure_title": "Artificial Intelligence Use Disclosure",
             "disclosure": (
@@ -1495,7 +1501,9 @@ def create_research_pdf(data, research_text):
             "student": "اسم الطالب",
             "role": "الدور المقترح",
             "teacher": "اسم المعلم المشرف: ........................................",
-            "date": "تاريخ التسليم: مارس 2027",
+            "date": "تاريخ التسليم النهائي: 29 مارس 2027",
+            "start_date": "تاريخ بداية المشروع: 8 ديسمبر 2026",
+            "end_date": "تاريخ انتهاء المشروع: 29 مارس 2027",
             "contents": "فهرس المحتويات",
             "disclosure_title": "إفصاح استخدام أدوات الذكاء الاصطناعي",
             "disclosure": (
@@ -1549,6 +1557,8 @@ def create_research_pdf(data, research_text):
         [Paragraph(shape(labels["path"]), body_style), Paragraph(shape(path_value), body_style)],
         [Paragraph(shape(labels["subject"]), body_style), Paragraph(shape("English Language" if english and is_english_research(data) else data.get("research_subject", "")), body_style)],
         [Paragraph(shape(labels["team"]), body_style), Paragraph(shape(team_separator.join(data.get("team_names", []))), body_style)],
+        [Paragraph(shape(labels["start_date"]), body_style), Paragraph(shape(PROJECT_START_DATE if english else "8 ديسمبر 2026"), body_style)],
+        [Paragraph(shape(labels["end_date"]), body_style), Paragraph(shape(PROJECT_END_DATE if english else "29 مارس 2027"), body_style)],
     ]
     cover_table = Table(cover_rows, colWidths=[4*cm, 11*cm], hAlign="LEFT" if english else "RIGHT")
     cover_table.setStyle(TableStyle([
@@ -1581,6 +1591,8 @@ def create_research_pdf(data, research_text):
     story.extend([
         team_table, Spacer(1, 1.0*cm),
         Paragraph(shape(labels["teacher"]), body_style),
+        Paragraph(shape(labels["start_date"]), body_style),
+        Paragraph(shape(labels["end_date"]), body_style),
         Paragraph(shape(labels["date"]), body_style),
         PageBreak(),
     ])
@@ -1802,9 +1814,9 @@ async def generate_and_send_research(query, update, context):
 def main_menu_keyboard():
     rows = []
     if feature_enabled("qureo"):
-        rows.append([InlineKeyboardButton("🎓  QUREO  |  رحلتي التعليمية", callback_data="restart")])
+        rows.append([InlineKeyboardButton("🎓  المسار التعليمي  •  QUREO", callback_data="restart")])
     if feature_enabled("research"):
-        rows.append([InlineKeyboardButton("📘  مركز الأبحاث  |  بكالوريا 2027", callback_data="research_start")])
+        rows.append([InlineKeyboardButton("📘  مركز الأبحاث  •  بكالوريا 2027", callback_data="research_start")])
     rows.extend([
         [
             InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
@@ -2554,21 +2566,22 @@ async def is_channel_subscribed(bot, user_id: int) -> bool:
 
 def subscription_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢  اشترك في قناة Qureo4", url=CHANNEL_URL)],
-        [InlineKeyboardButton("✅  تم الاشتراك — تحقق الآن", callback_data="subscription_check")],
-        [InlineKeyboardButton("❔  طريقة الاشتراك", callback_data="subscription_help")],
+        [InlineKeyboardButton("🚀  الانضمام إلى قناة Qureo4", url=CHANNEL_URL)],
+        [InlineKeyboardButton("🔐  تحقق من اشتراكي وافتح البوت", callback_data="subscription_check")],
+        [InlineKeyboardButton("ℹ️  كيف أفعل العضوية؟", callback_data="subscription_help")],
     ])
 
 
 async def ask_channel_subscription(message):
     await message.reply_text(
-        "🔐 *أهلًا بك في QUREO META*\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "قبل استخدام خدمات البوت، يلزم الاشتراك في قناة Qureo4.\n\n"
-        "1️⃣ اضغط زر «اشترك في قناة Qureo4».\n"
-        "2️⃣ انضم إلى القناة.\n"
-        "3️⃣ ارجع إلى هنا واضغط «تحقق الآن».\n\n"
-        "✨ الاشتراك مطلوب لجميع المستخدمين، بما في ذلك الإدارة.",
+        "╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       🔐 *بوابة عضوية QUREO META*\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "للوصول إلى أي خدمة أو زر أو أمر داخل البوت، يجب أولًا الانضمام إلى قناة Qureo4.\n\n"
+        "① اضغط «الانضمام إلى قناة Qureo4».\n"
+        "② أكمل الانضمام من Telegram.\n"
+        "③ ارجع واضغط «تحقق من اشتراكي وافتح البوت».\n\n"
+        "🛡️ التحقق إلزامي للجميع، بما في ذلك الإدارة. لن تُفتح الخدمات قبل تأكيد العضوية.",
         reply_markup=subscription_keyboard(),
         parse_mode="Markdown",
     )
@@ -2604,10 +2617,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown",
     )
     await update.effective_message.reply_text(
-        "╭━━━━━━━━━━━━━━━━━━━━╮\n"
-        "       ✨ *القائمة الرئيسية*\n"
-        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "أنت الآن في QUREO META. اختر وجهتك، وسنرشدك خطوة بخطوة. 👇",
+        "╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        "       ✦ *مركز QUREO META* ✦\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "🎓 تعلّم بذكاء • 📘 أنشئ بحثك • 📂 استلم ملفاتك\n"
+        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇",
         reply_markup=main_menu_keyboard(),
         parse_mode="Markdown",
     )
