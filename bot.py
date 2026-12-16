@@ -2899,6 +2899,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 InlineKeyboardButton(f"{status} {n}", callback_data=f"admin_employee_toggle:{k}"),
                 InlineKeyboardButton("📨 تكليف", callback_data=f"admin_employee_assign:{k}"),
             ])
+        buttons.append([InlineKeyboardButton("⚖️ تكليف تلقائي بالتساوي", callback_data="admin_employee_auto_assign")])
         buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
         await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
 
@@ -2941,7 +2942,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query,"🤖 مساعدك الشخصي جاهز. اكتب طلبك.\n\nأمثلة:\n• اعرض حالة الموظفين والأخطاء.\n• ما أهم أولويات التطوير؟\n• كلف research: راجع تعليمات البحث.\n\nللخروج اكتب: خروج",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ لوحة الإدارة",callback_data="admin_home")]]))
         return
 
-    if data == "admin_home":
+    elif data == "admin_home":
         context.user_data.pop("owner_assistant",None)
         context.user_data.pop("assistant_history",None)
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
