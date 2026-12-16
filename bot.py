@@ -825,11 +825,53 @@ DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
 
 def session_menu_keyboard():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🤖 مساعد QUREO الذكي", callback_data="qassist_home")],
         [InlineKeyboardButton("🗂️ استكشاف ملفات الدروس", callback_data="scan_files")],
         [
             InlineKeyboardButton("🔒 إنهاء الجلسة", callback_data="close_session"),
             InlineKeyboardButton("⌂ القائمة الرئيسية", callback_data="restart"),
         ],
+    ])
+
+
+
+
+async def inspect_qureo_session(user_id):
+    """Read-only inspection of the user's already authenticated QUREO browser session."""
+    session = SESSIONS.get(user_id)
+    if not session:
+        return None, "لا توجد جلسة QUREO مفتوحة لهذا الحساب. سجّل الدخول من المسار التعليمي أولًا."
+    page = session.get("page")
+    if page is None or page.is_closed():
+        return None, "جلسة المتصفح انتهت أو أُغلقت. افتح جلسة QUREO جديدة."
+    try:
+        title = (await page.title())[:160]
+        url = safe_page_url(page.url)
+        body = (await page.locator("body").inner_text(timeout=8000))[:4500]
+        inputs = await page.locator("input").count()
+        links = await discover_downloadable_files(page)
+        state = await page.evaluate("() => document.readyState")
+        info = {
+            "title": title or "بدون عنوان",
+            "url": url,
+            "text": body or "لا يوجد نص ظاهر في الصفحة الحالية.",
+            "inputs": inputs,
+            "files": links,
+            "ready_state": state,
+            "course": COURSE_NAMES.get(session.get("selected_course"), "غير محدد"),
+            "browser": session.get("browser_name", "غير معروف"),
+        }
+        return info, None
+    except Exception as exc:
+        return None, f"تعذر فحص جلسة المتصفح: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:300]}"
+
+
+def qassist_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔍 افحص الصفحة الحالية", callback_data="qassist_check")],
+        [InlineKeyboardButton("🗂️ اكتشف ملفات الدروس", callback_data="scan_files")],
+        [InlineKeyboardButton("🔄 حدّث صفحة QUREO", callback_data="qassist_reload")],
+        [InlineKeyboardButton("↩️ رجوع لجلسة QUREO", callback_data="session_home")],
     ])
 
 
@@ -1129,7 +1171,7 @@ def feature_for_callback(data):
     if data == "school_en":
         return ("qureo", "school_en")
     if data == "restart" or data.startswith((
-        "grade_", "course_", "begin_login", "scan_files",
+        "grade_", "course_", "begin_login", "scan_files", "qassist_",
         "download_file:", "session_", "back_grade", "back_school",
     )):
         return ("qureo",)
@@ -2111,13 +2153,36 @@ async def assign_employee_task(key, task, user_id, message, context):
             "VALUES(?,?,?,'running','',?,?)", (key, user_id, task[:1600], now, now))
         task_id = cur.lastrowid
     await message.reply_text(f"⏳ {name} بدأ المهمة #{task_id}.")
-    prompt = (f"أنت {name} في Qureo Meta. تخصصك: {role}. نفّذ المهمة بوضوح وبشكل عملي. "
-              "لا تدّع الوصول إلى أنظمة أو ملفات غير متاحة، ولا تختلق حقائق أو مراجع. "
-              "اذكر ما ينقصك بوضوح.\n\nالمهمة:\n" + task +
-              "\n\nأخرج تقريرًا عربيًا قابلًا للمراجعة.")
     try:
-        result = await asyncio.to_thread(gemini_text, prompt, 2200)
-        status = "done"
+        if key == "qureo":
+            live, live_error = await inspect_qureo_session(user_id)
+            if live_error:
+                result = (
+                    "لم أنفذ فحصًا حيًا لأن جلسة QUREO غير متاحة لهذا الحساب.\n"
+                    + live_error
+                    + "\nافتح المسار التعليمي وسجّل الدخول أولًا، ثم كلف موظف QUREO مرة أخرى."
+                )
+                status = "failed"
+            else:
+                prompt = (
+                    f"أنت {name}، موظف تشغيل QUREO. مهمتك: {task}\n\n"
+                    "هذه بيانات حقيقية قرأها النظام من جلسة المستخدم المفتوحة. "
+                    "حللها واقترح الخطوة العملية التالية. لا تخترع روابط أو ملفات أو حالة تسجيل دخول. "
+                    "لا تطلب كلمة المرور ولا تحاول تجاوز حماية الموقع. استبعد الاختبارات والتقييمات.\n"
+                    f"المادة: {live['course']}\nالعنوان: {live['title']}\nالرابط: {live['url']}\n"
+                    f"حالة المستند: {live['ready_state']}\nحقول الإدخال: {live['inputs']}\n"
+                    f"الملفات المكتشفة: {len(live['files'])}\nالنص الظاهر:\n{live['text'][:3000]}\n\n"
+                    "أخرج تقريرًا عربيًا مختصرًا يوضح ما تم التحقق منه وما لا يزال يحتاج تدخل المستخدم."
+                )
+                result = await asyncio.to_thread(gemini_text, prompt, 1800)
+                status = "done"
+        else:
+            prompt = (f"أنت {name} في Qureo Meta. تخصصك: {role}. نفّذ المهمة بوضوح وبشكل عملي. "
+                      "لا تدّع الوصول إلى أنظمة أو ملفات غير متاحة، ولا تختلق حقائق أو مراجع. "
+                      "اذكر ما ينقصك بوضوح.\n\nالمهمة:\n" + task +
+                      "\n\nأخرج تقريرًا عربيًا قابلًا للمراجعة.")
+            result = await asyncio.to_thread(gemini_text, prompt, 2200)
+            status = "done"
     except Exception as exc:
         result = f"فشل التنفيذ: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:600]}"
         status = "failed"
@@ -3365,6 +3430,63 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_edit(query, "اختر الكورس أولًا قبل تسجيل الدخول.", reply_markup=home_keyboard())
             return
         await ask_username(query.message, context)
+        return
+
+    if data == "qassist_home":
+        session = SESSIONS.get(update.effective_user.id)
+        if not session:
+            await safe_edit(query, "لا توجد جلسة مفتوحة. سجّل الدخول إلى QUREO أولًا.", reply_markup=main_menu_keyboard())
+            return
+        await safe_edit(query,
+            "🤖 مساعد QUREO الذكي\n\n"
+            "أقدر أفحص الصفحة المفتوحة، أتحقق من ظهور المحتوى، أكتشف ملفات الدروس المتاحة، "
+            "وأساعدك في معرفة الخطوة التالية. لن أضغط اختبارات أو تقييمات ولن أخمّن روابط ملفات.",
+            reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_check":
+        info, error = await inspect_qureo_session(update.effective_user.id)
+        if error:
+            await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
+            return
+        session = SESSIONS.get(update.effective_user.id)
+        session["download_items"] = info["files"]
+        summary = (
+            "🔍 تقرير مساعد QUREO\n\n"
+            f"المادة: {info['course']}\nالمتصفح: {info['browser']}\n"
+            f"عنوان الصفحة: {info['title']}\nحالة التحميل: {info['ready_state']}\n"
+            f"حقول الإدخال: {info['inputs']}\nملفات الدروس المكتشفة: {len(info['files'])}\n"
+            f"الرابط: {info['url']}\n\n"
+            f"النص الظاهر (مقتطف):\n{info['text'][:1800]}"
+        )
+        await safe_edit(query, summary[:3900], reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_reload":
+        session = SESSIONS.get(update.effective_user.id)
+        page = session.get("page") if session else None
+        if page is None or page.is_closed():
+            await safe_edit(query, "انتهت جلسة المتصفح. سجّل الدخول إلى QUREO من جديد.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            await safe_edit(query, "⏳ مساعد QUREO يحدّث الصفحة الحالية...")
+            await page.reload(wait_until="domcontentloaded", timeout=60000)
+            await page.wait_for_timeout(1800)
+            info, error = await inspect_qureo_session(update.effective_user.id)
+            if error:
+                await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
+                return
+            session["download_items"] = info["files"]
+            await safe_edit(query,
+                f"✅ تم تحديث الصفحة.\nالعنوان: {info['title']}\n"
+                f"حالة التحميل: {info['ready_state']}\nملفات الدروس المكتشفة: {len(info['files'])}",
+                reply_markup=qassist_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "مساعد QUREO - تحديث الصفحة", exc,
+                state="تعذر تحديث صفحة جلسة المستخدم")
+            await safe_edit(query,
+                f"⚠️ تعذر تحديث الصفحة: {type(exc).__name__}. راجع تقرير الإدارة.",
+                reply_markup=qassist_keyboard())
         return
 
     if data == "scan_files":
