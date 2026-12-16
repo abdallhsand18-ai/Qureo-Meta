@@ -3357,8 +3357,13 @@ async def replace_query_with_photo(query, image_name: str, caption: str, reply_m
         return await safe_edit(query, caption, reply_markup=reply_markup, parse_mode=parse_mode)
 
 
-CHANNEL_USERNAME = "@Qureo4"
-CHANNEL_URL = "https://t.me/Qureo4"
+CHANNEL_USERNAME = os.getenv("CHANNEL_USERNAME", "@Qureo4").strip() or "@Qureo4"
+if not CHANNEL_USERNAME.startswith(("@", "-100")):
+    CHANNEL_USERNAME = "@" + CHANNEL_USERNAME
+CHANNEL_URL = os.getenv(
+    "CHANNEL_URL",
+    "https://t.me/" + CHANNEL_USERNAME.lstrip("@")
+).strip()
 
 
 async def is_channel_subscribed(bot, user_id: int) -> bool:
