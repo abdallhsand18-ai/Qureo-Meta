@@ -899,7 +899,7 @@ async def read_platform_progress(page):
         }
       }
       const text = (document.body?.innerText || '').slice(0, 12000);
-      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\n%]{0,45}(\\d{1,3})\\s*%|\\b(\\d{1,3})\\s*%/gi)]
+      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%/gi)]
         .map(m => Number(m[1] || m[2])).filter(n => n >= 0 && n <= 100);
       const completedLabels = [...document.querySelectorAll('[aria-checked="true"], [data-completed="true"], .completed, .is-complete')]
         .filter(visible).length;
