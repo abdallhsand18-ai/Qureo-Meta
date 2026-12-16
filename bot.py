@@ -909,20 +909,26 @@ async def discover_downloadable_files(page):
         if (!raw) continue;
         let url;
         try { url = new URL(raw, document.baseURI); } catch (_) { continue; }
-        if (url.protocol !== 'https:') continue;
+        const isBlob = url.protocol === 'blob:' && url.origin === location.origin;
+        if (!isBlob && url.protocol !== 'https:') continue;
         const label = (node.innerText || node.getAttribute('aria-label') ||
                        node.getAttribute('title') || node.getAttribute('download') || '')
                        .trim().replace(/\\s+/g, ' ').slice(0, 100);
         const downloadName = node.getAttribute('download') || '';
         const path = url.pathname.toLowerCase();
         const isFile = /\\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(path)
-                       || Boolean(downloadName);
+                       || Boolean(downloadName)
+                       || (isBlob && /download|file|attachment|document|pdf|تحميل|تنزيل|ملف/i.test(label));
         if (!isFile) continue;
         const words = (label + ' ' + path).toLowerCase();
         if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
         if (seen.has(url.href)) continue;
         seen.add(url.href);
-        out.push({url: url.href, label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس'});
+        out.push({
+          url: url.href,
+          label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس',
+          kind: isBlob ? 'blob' : 'http'
+        });
       }
       for (const entry of performance.getEntriesByType('resource')) {
         let url;
@@ -937,10 +943,27 @@ async def discover_downloadable_files(page):
       return out;
     }""")
     candidates = []
+    try:
+        page_origin = await page.evaluate("() => location.origin")
+    except Exception:
+        page_origin = ""
     for item in found:
         url = item.get("url", "")
         try:
             parsed = urlsplit(url)
+            is_blob = (
+                parsed.scheme == "blob"
+                and bool(page_origin)
+                and url.startswith(f"blob:{page_origin}/")
+            )
+            if is_blob:
+                candidates.append({
+                    "url": url,
+                    "label": str(item.get("label") or "ملف درس")[:100],
+                    "kind": "blob",
+                })
+                continue
+
             host = (parsed.hostname or "").lower()
             if parsed.scheme != "https" or not host or parsed.username or parsed.password:
                 continue
@@ -955,6 +978,7 @@ async def discover_downloadable_files(page):
             candidates.append({
                 "url": url,
                 "label": str(item.get("label") or "ملف درس")[:100],
+                "kind": "http",
             })
         except Exception:
             continue
@@ -997,6 +1021,89 @@ async def send_session_file(query, user_id, file_index):
         headers["Origin"] = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
 
     try:
+        # Browser-generated blob attachments cannot be fetched through the external
+        # HTTP request client. Read them inside the same authenticated page context.
+        if item.get("kind") == "blob":
+            if page is None or page.is_closed():
+                await safe_edit(query, "انتهت صفحة الدرس؛ افتحها مجددًا ثم حدّث قائمة الملفات.", reply_markup=session_menu_keyboard())
+                return
+            blob_info = await page.evaluate("""async ({url, maxBytes}) => {
+              try {
+                if (!url.startsWith('blob:' + location.origin + '/')) {
+                  return {error: 'blob URL does not belong to this page'};
+                }
+                const response = await fetch(url);
+                if (!response.ok) return {error: 'HTTP ' + response.status};
+                const blob = await response.blob();
+                if (blob.size > maxBytes) return {tooLarge: true, size: blob.size};
+                if (!blob.size) return {error: 'empty blob'};
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                let binary = '';
+                const chunkSize = 0x8000;
+                for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                  binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+                }
+                return {
+                  base64: btoa(binary),
+                  size: blob.size,
+                  contentType: blob.type || 'application/octet-stream'
+                };
+              } catch (error) {
+                return {error: String(error && error.message || error).slice(0, 180)};
+              }
+            }""", {"url": item["url"], "maxBytes": MAX_DOWNLOAD_BYTES})
+            if blob_info.get("tooLarge"):
+                await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+                return
+            if blob_info.get("error") or not blob_info.get("base64"):
+                await safe_edit(
+                    query,
+                    "تعذر قراءة الملف المؤقت من صفحة الدرس. افتح الدرس مجددًا وحدّث قائمة الملفات ثم جرّب.",
+                    reply_markup=session_menu_keyboard(),
+                )
+                return
+            body = base64.b64decode(blob_info["base64"], validate=True)
+            content_type = str(blob_info.get("contentType") or "").split(";", 1)[0].lower()
+            filename = safe_download_filename(item.get("label"), "qureo-lesson-file")
+            if not os.path.splitext(filename)[1]:
+                extension_by_type = {
+                    "application/pdf": ".pdf",
+                    "application/zip": ".zip",
+                    "image/png": ".png",
+                    "image/jpeg": ".jpg",
+                    "image/webp": ".webp",
+                    "text/csv": ".csv",
+                }
+                filename += extension_by_type.get(content_type, ".bin")
+            if content_type in {"text/html", "application/xhtml+xml"} or body[:100].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                await safe_edit(query, "المحتوى المؤقت صفحة HTML وليس ملف درس؛ تم إيقاف الإرسال.", reply_markup=session_menu_keyboard())
+                return
+            extension = os.path.splitext(filename)[1].lower()
+            expected_signatures = {
+                ".pdf": body.startswith(b"%PDF-"),
+                ".zip": body.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06")),
+                ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
+                ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
+                ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
+            }
+            if extension in expected_signatures and not expected_signatures[extension]:
+                await safe_edit(query, f"محتوى الملف لا يطابق امتداد {extension}؛ تم إيقاف الإرسال.", reply_markup=session_menu_keyboard())
+                return
+            user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
+            os.makedirs(user_dir, mode=0o700, exist_ok=True)
+            fd, local_path = tempfile.mkstemp(prefix="qureo_blob_", suffix=extension[:12], dir=user_dir)
+            with os.fdopen(fd, "wb") as output:
+                output.write(body)
+            await safe_edit(query, f"⏳ تم استخراج «{filename}» من صفحة الدرس والتحقق منه. جارٍ إرساله...", reply_markup=None)
+            with open(local_path, "rb") as document:
+                await query.message.reply_document(
+                    document=document,
+                    filename=filename,
+                    caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\\n{item.get('label', 'ملف درس')[:180]}",
+                )
+            await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
+            return
+
         # Retry only transient CDN/network responses. A 403/404 is usually an expired
         # signed URL, access denial, or missing object and cannot be fixed by retrying.
         for attempt in range(3):
@@ -1127,7 +1234,7 @@ async def send_session_file(query, user_id, file_index):
             await query.message.reply_document(
                 document=document,
                 filename=filename,
-                caption=f"📚 ملف من QUREO\n{item.get('label', 'ملف درس')[:180]}",
+                caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\n{item.get('label', 'ملف درس')[:180]}",
             )
         await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
 
