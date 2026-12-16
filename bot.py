@@ -1820,6 +1820,8 @@ def main_menu_keyboard():
             InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
             InlineKeyboardButton("🛡️ عضويتي", callback_data="subscription_status"),
         ],
+        [InlineKeyboardButton("✍️ اكتب لنا رأيك في البوت", callback_data="feedback_start")],
+        [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="roadmap_view")],
         [InlineKeyboardButton("📢 قناة Qureo4 والتحديثات", url=CHANNEL_URL)],
     ])
     return InlineKeyboardMarkup(rows)
@@ -1866,6 +1868,33 @@ def db_connect():
         stage TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'new'
     )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS user_feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,message TEXT NOT NULL,
+        created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new')""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS ai_employees (
+        employee_key TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS employee_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,employee_key TEXT NOT NULL,created_by INTEGER NOT NULL,
+        task TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS roadmap (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,details TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'planned',created_at TEXT NOT NULL)""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS assistant_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,user_id INTEGER NOT NULL,
+        question TEXT NOT NULL,answer TEXT NOT NULL)""")
+    for key, _, _ in AI_EMPLOYEES:
+        connection.execute("INSERT OR IGNORE INTO ai_employees(employee_key,enabled,updated_at) VALUES(?,1,?)",
+            (key, datetime.now(timezone.utc).isoformat()))
+    if connection.execute("SELECT COUNT(*) FROM roadmap").fetchone()[0] == 0:
+        seeds = [
+            ("تطوير مساعد المدير الذكي","مساعد موحد للتقارير والمهام.","in_progress"),
+            ("تحسين تنزيل ملفات QUREO","تشخيص روابط الملفات والتحقق منها.","planned"),
+            ("تطوير مركز الأبحاث","تحسين المحتوى والمراجعة والتنسيق.","planned"),
+            ("لوحة إحصائيات متقدمة","متابعة الاستخدام والمهام والأخطاء والآراء.","planned"),
+            ("تحسين السرعة والاستقرار","تقليل الانتظار ومراقبة حدود API.","planned")]
+        connection.executemany("INSERT INTO roadmap(title,details,status,created_at) VALUES(?,?,?,?)",
+            [(a,b,c,datetime.now(timezone.utc).isoformat()) for a,b,c in seeds])
     connection.commit()
     try:
         yield connection
@@ -1958,6 +1987,178 @@ def is_owner(update: Update) -> bool:
     return bool(update.effective_user and update.effective_user.id == ADMIN_ID)
 
 
+
+# AI staff registry. These agents run only when a task is assigned by the owner.
+AI_EMPLOYEES = [
+    ("manager", "مساعد المدير الشخصي", "تنسيق العمل والتقارير والأولويات"),
+    ("qureo", "موظف QUREO", "تشخيص مشاكل المنصة والدروس والملفات"),
+    ("research", "موظف الأبحاث", "إعداد وتطوير الأبحاث"),
+    ("review", "موظف المراجعة", "مراجعة اللغة والبنية والاستدلال والمراجع"),
+    ("support", "موظف الدعم الفني", "تحليل الأخطاء واقتراح الإصلاحات"),
+    ("customers", "موظف خدمة العملاء", "صياغة ردود واستفسارات المستخدمين"),
+    ("feedback", "موظف آراء المستخدمين", "تحليل الشكاوى والاقتراحات"),
+    ("development", "موظف التطوير", "تحويل الاحتياجات إلى خطط ومهام"),
+]
+EMPLOYEE_MAP = {k: (n, d) for k, n, d in AI_EMPLOYEES}
+EMPLOYEE_ALIASES = {
+    "qureo": ("qureo", "كيريو"), "research": ("research", "الأبحاث", "البحث"),
+    "review": ("review", "المراجعة"), "support": ("support", "الدعم"),
+    "customers": ("customers", "العملاء"), "feedback": ("feedback", "الآراء"),
+    "development": ("development", "التطوير"),
+}
+
+
+def gemini_text(prompt: str, max_tokens: int = 1600) -> str:
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY غير مضبوط في إعدادات الاستضافة.")
+    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+               "generationConfig": {"temperature": 0.25, "maxOutputTokens": max_tokens}}
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    request = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY}, method="POST")
+    with urllib.request.urlopen(request, timeout=120) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    candidates = data.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    answer = "\n".join(p.get("text", "") for p in parts if p.get("text"))
+    if not answer.strip():
+        raise RuntimeError("Gemini لم يُرجع نصًا.")
+    return answer[:11000]
+
+
+def employee_enabled(key):
+    with db_connect() as con:
+        row = con.execute("SELECT enabled FROM ai_employees WHERE employee_key=?", (key,)).fetchone()
+    return bool(row and row[0])
+
+
+def employee_board():
+    with db_connect() as con:
+        rows = con.execute(
+            "SELECT e.employee_key,e.enabled,(SELECT COUNT(*) FROM employee_tasks t WHERE t.employee_key=e.employee_key),"
+            "(SELECT COUNT(*) FROM employee_tasks t WHERE t.employee_key=e.employee_key AND t.status='done') "
+            "FROM ai_employees e ORDER BY e.employee_key").fetchall()
+    out = ["👨‍💻 فريق الموظفين الذكيين", ""]
+    for key, enabled, total, done in rows:
+        name, desc = EMPLOYEE_MAP[key]
+        out.append(f"{'🟢' if enabled else '🔴'} {name}\n{desc}\nالمهام: {total} | المكتملة: {done}")
+    out.append("\nاضغط على الموظف لتشغيله أو إيقافه.")
+    return "\n\n".join(out)
+
+
+def roadmap_text():
+    with db_connect() as con:
+        rows = con.execute("SELECT title,details,status FROM roadmap ORDER BY id").fetchall()
+    labels = {"planned": "🗓 مخطط", "in_progress": "🔄 قيد التنفيذ", "done": "✅ مكتمل"}
+    return "🚀 خطة الفترة القادمة\n\n" + "\n\n".join(
+        f"{labels.get(status,status)} · {title}\n{details}" for title, details, status in rows)
+
+
+def assistant_snapshot():
+    with db_connect() as con:
+        users = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        feedback = con.execute("SELECT COUNT(*) FROM user_feedback WHERE status='new'").fetchone()[0]
+        errors = con.execute("SELECT COUNT(*) FROM admin_errors WHERE state='new'").fetchone()[0]
+        tasks = con.execute("SELECT COUNT(*),SUM(status='done'),SUM(status='failed') FROM employee_tasks").fetchone()
+        fb = con.execute("SELECT message FROM user_feedback ORDER BY id DESC LIMIT 4").fetchall()
+        err = con.execute("SELECT title,stage FROM admin_errors ORDER BY id DESC LIMIT 4").fetchall()
+    staff_status = "\n".join(
+        f"{name}: {'يعمل' if employee_enabled(key) else 'متوقف'}"
+        for key, name, _ in AI_EMPLOYEES)
+    return (f"المستخدمون: {users} | الآراء الجديدة: {feedback} | الأخطاء الجديدة: {errors}\n"
+            f"المهام: {tasks[0] or 0} | مكتملة: {tasks[1] or 0} | فاشلة: {tasks[2] or 0}\n"
+            f"الموظفون:\n{staff_status}\nآخر الآراء:\n" +
+            "\n".join("- " + x[0][:180] for x in fb) + "\nآخر الأخطاء:\n" +
+            "\n".join(f"- {x[0]} ({x[1]})" for x in err))
+
+
+async def assign_employee_task(key, task, user_id, message, context):
+    if key not in EMPLOYEE_MAP or not employee_enabled(key):
+        await message.reply_text("الموظف غير معروف أو متوقف من لوحة الإدارة.")
+        return
+    name, role = EMPLOYEE_MAP[key]
+    now = datetime.now(timezone.utc).isoformat()
+    with db_connect() as con:
+        cur = con.execute(
+            "INSERT INTO employee_tasks(employee_key,created_by,task,status,result,created_at,updated_at) "
+            "VALUES(?,?,?,'running','',?,?)", (key, user_id, task[:1600], now, now))
+        task_id = cur.lastrowid
+    await message.reply_text(f"⏳ {name} بدأ المهمة #{task_id}.")
+    prompt = (f"أنت {name} في Qureo Meta. تخصصك: {role}. نفّذ المهمة بوضوح وبشكل عملي. "
+              "لا تدّع الوصول إلى أنظمة أو ملفات غير متاحة، ولا تختلق حقائق أو مراجع. "
+              "اذكر ما ينقصك بوضوح.\n\nالمهمة:\n" + task +
+              "\n\nأخرج تقريرًا عربيًا قابلًا للمراجعة.")
+    try:
+        result = await asyncio.to_thread(gemini_text, prompt, 2200)
+        status = "done"
+    except Exception as exc:
+        result = f"فشل التنفيذ: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:600]}"
+        status = "failed"
+    with db_connect() as con:
+        con.execute("UPDATE employee_tasks SET status=?,result=?,updated_at=? WHERE id=?",
+                    (status, result[:11000], datetime.now(timezone.utc).isoformat(), task_id))
+    audit("employee_task_" + status, f"task_id={task_id}; employee={key}", user_id)
+    await message.reply_text(f"{'✅' if status == 'done' else '⚠️'} تقرير {name} · #{task_id}\n\n{result[:3300]}")
+
+
+async def owner_assistant_reply(message, context, user_id):
+    value = (message.text or "").strip()
+    if value.casefold() in ("خروج", "/exit", "إنهاء المساعد"):
+        context.user_data.pop("owner_assistant", None)
+        context.user_data.pop("assistant_history", None)
+        await message.reply_text("تم إغلاق المساعد الشخصي.", reply_markup=admin_keyboard())
+        return
+    if value.startswith("كلف ") and ":" in value:
+        target, task = value[4:].split(":", 1)
+        target = target.strip().casefold()
+        key = next((k for k, aliases in EMPLOYEE_ALIASES.items()
+                    if target in [a.casefold() for a in aliases]), None)
+        if not key or not task.strip():
+            await message.reply_text("الصيغة: كلف research: راجع قالب البحث")
+            return
+        await assign_employee_task(key, task.strip(), user_id, message, context)
+        return
+    history = context.user_data.setdefault("assistant_history", [])
+    transcript = "\n".join(f"{role}: {item}" for role, item in history[-8:])
+    prompt = (
+        "أنت المساعد الشخصي لمالك Qureo Meta. أجب بالعربية المصرية الواضحة، وكن عمليًا. "
+        "استخدم حالة النظام التالية فقط ولا تدّع تنفيذ إجراءات لم تنفذها. "
+        "لا تطلب أو تكشف مفاتيح API أو كلمات مرور. أي حذف أو تعديل إعدادات أو نشر كود يتطلب موافقة المالك.\n\n"
+        f"حالة النظام:\n{assistant_snapshot()}\n\nسياق المحادثة:\n{transcript}\n\nطلب المالك:\n{value}\n\n"
+        "قدّم تقريرًا أو خطوات واضحة، واقترح تكليف موظف بصيغة: كلف employee_key: المهمة.")
+    try:
+        answer = await asyncio.to_thread(gemini_text, prompt, 1500)
+        history.extend([("المالك", value[:900]), ("المساعد", answer[:1800])])
+        context.user_data["assistant_history"] = history[-12:]
+        with db_connect() as con:
+            con.execute("INSERT INTO assistant_notes(created_at,user_id,question,answer) VALUES(?,?,?,?)",
+                (datetime.now(timezone.utc).isoformat(), user_id, value[:1500], answer[:4500]))
+        await message.reply_text("🤖 مساعدك الشخصي:\n\n" + answer[:3700])
+    except Exception as exc:
+        await notify_admin_diagnostic(context.bot, "المساعد الشخصي", exc,
+            state="تعذر الحصول على رد من Gemini", category_key=f"assistant:{type(exc).__name__}")
+        await message.reply_text("تعذر تشغيل المساعد. راجع إعداد GEMINI_API_KEY وحصة Gemini؛ تم تسجيل الخطأ.")
+
+
+def feedback_page(page=0):
+    with db_connect() as con:
+        rows = con.execute("SELECT id,user_id,message,created_at,status FROM user_feedback ORDER BY id DESC LIMIT 5 OFFSET ?",
+                           (page*5,)).fetchall()
+        total = con.execute("SELECT COUNT(*) FROM user_feedback").fetchone()[0]
+    lines = [f"✍️ آراء المستخدمين | الإجمالي: {total}", ""]
+    buttons = []
+    for fid, uid, msg, created, status in rows:
+        lines.append(f"#{fid} · {status} · {created[:16]}\nالمستخدم: {uid}\n{msg[:350]}")
+        if status == "new":
+            buttons.append([InlineKeyboardButton(f"✅ تمت المراجعة #{fid}", callback_data=f"admin_feedback_done:{fid}")])
+    nav = []
+    if page: nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"admin_feedback:{page-1}"))
+    if (page+1)*5 < total: nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"admin_feedback:{page+1}"))
+    if nav: buttons.append(nav)
+    buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+    return "\n\n".join(lines), InlineKeyboardMarkup(buttons)
+
+
 def admin_keyboard():
     maintenance = get_setting("maintenance", "0") == "1"
     maintenance_label = "🟢 تعطيل وضع الصيانة" if maintenance else "🛠 تفعيل وضع الصيانة"
@@ -1978,6 +2179,10 @@ def admin_keyboard():
             InlineKeyboardButton("📄 طلبات الأبحاث", callback_data="admin_research_requests:0"),
             InlineKeyboardButton("🚨 أخطاء النظام", callback_data="admin_errors:0"),
         ],
+        [InlineKeyboardButton("👨‍💻 الموظفون الذكيون", callback_data="admin_employees")],
+        [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant")],
+        [InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
+        [InlineKeyboardButton("🚀 خطة الفترة القادمة", callback_data="admin_roadmap")],
         [InlineKeyboardButton("🎛️ تحكم الخدمات والصيانة", callback_data="admin_features")],
         [InlineKeyboardButton("🚀 سرعة وأداء البوت", callback_data="admin_speed")],
         [
@@ -2090,7 +2295,49 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             await safe_edit(query, "تعذر تنفيذ العملية حاليًا. تم إرسال تقرير إلى الإدارة.")
         return
 
+    if data == "admin_employees":
+        buttons = [[InlineKeyboardButton(f"{'🟢' if employee_enabled(k) else '🔴'} {n}", callback_data=f"admin_employee_toggle:{k}")] for k,n,_ in AI_EMPLOYEES]
+        buttons.append([InlineKeyboardButton("↩️ الإدارة", callback_data="admin_home")])
+        await safe_edit(query, employee_board(), reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data.startswith("admin_employee_toggle:"):
+        key = data.split(":",1)[1]
+        if key not in EMPLOYEE_MAP:
+            await safe_edit(query,"الموظف غير معروف.",reply_markup=admin_keyboard()); return
+        enabled = not employee_enabled(key)
+        with db_connect() as con:
+            con.execute("UPDATE ai_employees SET enabled=?,updated_at=? WHERE employee_key=?",
+                (int(enabled),datetime.now(timezone.utc).isoformat(),key))
+        audit("employee_toggle",f"{key}={enabled}",update.effective_user.id)
+        buttons = [[InlineKeyboardButton(f"{'🟢' if employee_enabled(k) else '🔴'} {n}",callback_data=f"admin_employee_toggle:{k}")] for k,n,_ in AI_EMPLOYEES]
+        buttons.append([InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")])
+        await safe_edit(query,employee_board(),reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif data.startswith("admin_feedback:"):
+        try: page=max(0,int(data.split(":",1)[1]))
+        except ValueError: page=0
+        txt,kb=feedback_page(page)
+        await safe_edit(query,txt,reply_markup=kb)
+
+    elif data.startswith("admin_feedback_done:"):
+        try: fid=int(data.split(":",1)[1])
+        except ValueError: await safe_edit(query,"رقم الرأي غير صالح."); return
+        with db_connect() as con: con.execute("UPDATE user_feedback SET status='reviewed' WHERE id=?",(fid,))
+        audit("feedback_reviewed",str(fid),update.effective_user.id)
+        txt,kb=feedback_page(0)
+        await safe_edit(query,"✅ تمت مراجعة الرأي.\n\n"+txt,reply_markup=kb)
+
+    elif data == "admin_roadmap":
+        await safe_edit(query,roadmap_text(),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ الإدارة",callback_data="admin_home")]]))
+
+    elif data == "admin_assistant":
+        context.user_data["owner_assistant"]=True
+        context.user_data["assistant_history"]=[]
+        await safe_edit(query,"🤖 مساعدك الشخصي جاهز. اكتب طلبك.\n\nأمثلة:\n• اعرض حالة الموظفين والأخطاء.\n• ما أهم أولويات التطوير؟\n• كلف research: راجع تعليمات البحث.\n\nللخروج اكتب: خروج",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ لوحة الإدارة",callback_data="admin_home")]]))
+
     if data == "admin_home":
+        context.user_data.pop("owner_assistant",None)
+        context.user_data.pop("assistant_history",None)
         await safe_edit(query, "╔══ 🕷️ مركز القيادة ══╗\n\nQUREO META  /  CONTROL ROOM\nالحالة: 🟢 متصل\nالجلسات المفتوحة: " + str(len(SESSIONS)) + "\nوضع الصيانة: " + ("🔴 مفعل" if get_setting("maintenance", "0") == "1" else "🟢 متوقف") + "\n\nاختر وحدة التحكم:", reply_markup=admin_keyboard())
 
     elif data == "admin_speed":
@@ -2758,6 +3005,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if data == "feedback_start":
+        context.user_data["feedback_step"]="message"
+        await safe_edit(query,"✍️ اكتب رأيك أو اقتراحك أو المشكلة التي واجهتك. ستصل رسالتك إلى الإدارة.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ إلغاء",callback_data="feedback_cancel")]]))
+        return
+    if data == "feedback_cancel":
+        context.user_data.pop("feedback_step",None)
+        await safe_edit(query,"تم إلغاء إرسال الرأي.",reply_markup=main_menu_keyboard())
+        return
+    if data == "roadmap_view":
+        await safe_edit(query,roadmap_text(),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ الرئيسية",callback_data="restart")]]))
+        return
     if data == "help_info":
         await safe_edit(
             query,
@@ -3080,6 +3338,23 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await ask_channel_subscription(message)
         return
 
+    if context.user_data.get("feedback_step") == "message":
+        feedback = (message.text or "").strip()
+        if len(feedback)<3 or len(feedback)>2500:
+            await message.reply_text("اكتب رأيًا من 3 إلى 2500 حرف."); return
+        with db_connect() as con:
+            cur=con.execute("INSERT INTO user_feedback(user_id,message,created_at,status) VALUES(?,?,?,'new')",
+                (user_id,feedback,datetime.now(timezone.utc).isoformat()))
+            fid=cur.lastrowid
+        context.user_data.pop("feedback_step",None)
+        audit("user_feedback_received",f"feedback_id={fid}",user_id)
+        try: await context.bot.send_message(chat_id=ADMIN_ID,text=f"✍️ رأي جديد #{fid}\nالمستخدم: {user_id}\n\n{feedback[:3000]}")
+        except Exception as exc: logger.warning("Feedback notification failed: %s",type(exc).__name__)
+        await message.reply_text("✅ شكرًا لرأيك! تم تسجيله وإرساله للإدارة.",reply_markup=main_menu_keyboard())
+        return
+    if context.user_data.get("owner_assistant") and is_admin(update):
+        await owner_assistant_reply(message,context,user_id)
+        return
     admin_action = context.user_data.get("admin_action")
     if admin_action:
         if not is_admin(update):
