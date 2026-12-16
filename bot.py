@@ -51,6 +51,7 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solve_activity
 
 
 # =========================================================
@@ -940,6 +941,8 @@ async def inspect_qureo_session(user_id):
 
 def qassist_keyboard():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📚 استكشاف الفصول والدروس", callback_data="qassist_lessons")],
+        [InlineKeyboardButton("⚡ حل تدريبات الدرس الحالي", callback_data="qassist_solve")],
         [InlineKeyboardButton("📊 لوحة التقدم الحقيقي", callback_data="qassist_progress")],
         [InlineKeyboardButton("🔍 فحص الصفحة الحالية", callback_data="qassist_check")],
         [InlineKeyboardButton("🧠 تحليل الصفحة والخطوة التالية", callback_data="qassist_analyze")],
@@ -947,6 +950,7 @@ def qassist_keyboard():
         [InlineKeyboardButton("🔄 تحديث الصفحة", callback_data="qassist_reload")],
         [InlineKeyboardButton("↩️ رجوع للجلسة", callback_data="session_home")],
     ])
+
 
 
 async def discover_downloadable_files(page):
@@ -4221,6 +4225,110 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "أقدر أفحص الصفحة المفتوحة، أتحقق من ظهور المحتوى، أكتشف ملفات الدروس المتاحة، "
             "وأساعدك في معرفة الخطوة التالية. لن أضغط اختبارات أو تقييمات ولن أخمّن روابط ملفات.",
             reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_lessons":
+        session = SESSIONS.get(update.effective_user.id)
+        page = session.get("page") if session else None
+        if page is None or page.is_closed():
+            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
+            return
+        try:
+            items = await discover_lessons(page)
+            session["course_items"] = items
+            if not items:
+                await safe_edit(
+                    query,
+                    "لم أجد روابط فصول أو دروس ظاهرة في الصفحة الحالية. افتح قائمة المحتوى داخل المنصة ثم أعد المحاولة.",
+                    reply_markup=qassist_keyboard(),
+                )
+                return
+            rows = []
+            for index, item in enumerate(items):
+                label = (item.get("label") or f"درس {index + 1}")[:48]
+                rows.append([InlineKeyboardButton(f"📖 {index + 1}. {label}", callback_data=f"qnav:{index}")])
+            rows.append([InlineKeyboardButton("🔄 تحديث قائمة الدروس", callback_data="qassist_lessons")])
+            rows.append([InlineKeyboardButton("↩️ رجوع للمساعد", callback_data="qassist_home")])
+            await safe_edit(
+                query,
+                f"📚 تم اكتشاف {len(items)} عنصرًا تعليميًا ظاهرًا.\nاختر الفصل أو الدرس لفتحه:",
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "اكتشاف فصول ودروس المنصة", exc,
+                state="تعذر اكتشاف عناصر التنقل التعليمية")
+            await safe_edit(query, "⚠️ تعذر اكتشاف الفصول. تم تسجيل تقرير فني للإدارة.", reply_markup=qassist_keyboard())
+        return
+
+    if data.startswith("qnav:"):
+        session = SESSIONS.get(update.effective_user.id)
+        page = session.get("page") if session else None
+        try:
+            index = int(data.split(":", 1)[1])
+            items = session.get("course_items", []) if session else []
+            if page is None or page.is_closed():
+                raise LessonSolverError("انتهت جلسة المتصفح. سجّل الدخول مجددًا.")
+            if index < 0 or index >= len(items):
+                raise LessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
+            await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
+            await open_lesson(page, items[index])
+            session["course_items"] = []
+            info, error = await inspect_qureo_session(update.effective_user.id)
+            if error:
+                await safe_edit(query, "⚠️ فُتح العنصر لكن تعذرت قراءة الصفحة: " + error, reply_markup=qassist_keyboard())
+                return
+            await safe_edit(
+                query,
+                f"✅ تم فتح: {info['title']}\nالمنصة: {info['platform']}\n\n"
+                f"محتوى الصفحة:\n{info['text'][:1800]}\n\n"
+                "اضغط «حل تدريبات الدرس الحالي» لبدء المحاولة والتحقق من رد المنصة.",
+                reply_markup=qassist_keyboard(),
+            )
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "فتح درس من قائمة المنصة", exc,
+                state="تعذر فتح عنصر التنقل الذي اختاره المستخدم")
+            await safe_edit(query, "⚠️ تعذر فتح هذا الدرس: " + redact_diagnostic_text(str(exc))[:650],
+                reply_markup=qassist_keyboard())
+        return
+
+    if data == "qassist_solve":
+        session = SESSIONS.get(update.effective_user.id)
+        page = session.get("page") if session else None
+        if page is None or page.is_closed():
+            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
+            return
+        await safe_edit(query, "🧠 Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
+        try:
+            result = await solve_activity(page, gemini_text, max_attempts=2)
+            status = result.get("status", "unknown")
+            title = result.get("title") or "الدرس الحالي"
+            if status == "verified":
+                text = (
+                    f"✅ تم التحقق من النشاط داخل المنصة\n\n"
+                    f"📘 الدرس: {title}\n"
+                    f"🧩 الأسئلة المكتشفة: {result.get('questions', 0)}\n"
+                    f"✍️ الإجابات التي عالجها البوت: {result.get('applied', 0)}\n"
+                    f"🔁 المحاولة: {result.get('attempt', 1)}\n"
+                    f"📩 تأكيد المنصة: {result.get('feedback') or result.get('message', '')}\n\n"
+                    "ملاحظة: تم التحقق من النشاط الحالي فقط، وليس من اكتمال الفصل كله."
+                )
+            else:
+                text = (
+                    f"⚠️ لم يتم تأكيد حل النشاط\n\n"
+                    f"📘 الدرس: {title}\n"
+                    f"📌 الحالة: {status}\n"
+                    f"التفاصيل: {result.get('message', 'لا توجد رسالة إضافية.')}"
+                )
+                if result.get("feedback"):
+                    text += f"\nرد المنصة: {result['feedback']}"
+            await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
+        except LessonSolverError as exc:
+            await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
+                state="تعذر تحليل التدريب أو التحقق من استجابة المنصة")
+            await safe_edit(query, "⚠️ تعذر تشغيل محرك الحل. تم إرسال تقرير فني للإدارة. راجع اتصال Gemini والصفحة الحالية.",
+                reply_markup=qassist_keyboard())
         return
 
     if data == "qassist_progress":
