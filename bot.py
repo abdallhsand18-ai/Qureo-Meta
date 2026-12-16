@@ -2110,6 +2110,7 @@ def channel_admin_keyboard():
         [InlineKeyboardButton("🎁 تجهيز عرض أو حملة", callback_data="admin_channel_draft:offer")],
         [InlineKeyboardButton("🎬 إنشاء فيديو تحديث", callback_data="admin_channel_draft:video")],
         [InlineKeyboardButton("📋 آخر المسودات", callback_data="admin_channel_drafts")],
+        [InlineKeyboardButton("📈 نمو القناة وخطة التفاعل", callback_data="admin_channel_growth")],
         [InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")],
     ])
 
@@ -2547,6 +2548,29 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data == "admin_channel_growth":
+        try:
+            members = await context.bot.get_chat_member_count(chat_id=CHANNEL_USERNAME)
+            prompt = (
+                "ضع خطة نمو عضوي لمدة 7 أيام لقناة تعليمية مصرية اسمها Qureo4. "
+                "ركز على منشورات مفيدة، أسئلة تفاعلية، عروض واضحة، فيديوهات قصيرة، ودعوة غير مزعجة للمشاركة. "
+                "لا تقترح شراء متابعين أو سبام أو وعود غير حقيقية. "
+                "اجعل كل يوم فكرة منشور ووسيلة تفاعل ونداء إجراء قصير."
+            )
+            plan = await asyncio.to_thread(gemini_text, prompt, 1100)
+            await safe_edit(query,
+                f"📈 تقرير نمو القناة\n\nعدد المشتركين الحالي: {members}\n"
+                "ملاحظة: Telegram Bot API لا يتيح للبوت قياس مشاهدات المنشورات أو مصادر اكتساب الأعضاء بدقة.\n\n"
+                + plan[:2600],
+                reply_markup=channel_admin_keyboard())
+        except Exception as exc:
+            await notify_admin_diagnostic(context.bot, "موظف القناة - قياس النمو", exc,
+                state="تعذر قراءة عدد المشتركين أو إعداد خطة التفاعل")
+            await safe_edit(query,
+                "⚠️ تعذر قراءة إحصائيات القناة. تأكد أن البوت عضو/مشرف في @Qureo4 وأن Gemini متاح.",
+                reply_markup=channel_admin_keyboard())
+        return
 
     if data == "admin_channel":
         await safe_edit(query,
