@@ -5299,7 +5299,6 @@ async def login_to_qureo(
             edge_probe_summary = ""
             if (
                 not asset_state.get("assetsReady", True)
-                and not is_finance
                 and browser_name.startswith("Hyperbrowser")
             ):
                 # A cache-bypass reload still uses the same egress route. Try
