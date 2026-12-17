@@ -588,8 +588,8 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
     return f"المرحلة: {stage}\nالتفسير المحتمل: {cause}\nالاستثناء: {type(exc).__name__}: {raw[:900]}"
 
 
-def redact_diagnostic_text(value: str) -> str:
-    """Remove tokens and credential-like values before sending diagnostics."""
+def redact_diagnostic_text(value: str, limit: int = 2600) -> str:
+    """Remove secrets, credentials and session-bearing values before logging."""
     text = str(value or "")
     for secret in (
         TOKEN,
@@ -602,18 +602,18 @@ def redact_diagnostic_text(value: str) -> str:
         if secret:
             text = text.replace(secret, "[مخفي]")
     text = re.sub(
-        r"""(?i)(api[_-]?key|authorization|bearer)(\s*[:=]\s*["']?)([A-Za-z0-9._-]{12,})""",
+        r"""(?i)(api[_-]?key|authorization|bearer|cookie|set-cookie)(\s*[:=]\s*["']?)([^\s,;]+)""",
         r"\1\2[مخفي]",
         text,
     )
     text = re.sub(r"""wss://[^\s'"<>]+""", "wss://[مخفي]", text, flags=re.I)
     text = re.sub(
-        r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
+        r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم|session[_-]?id|cdp[_-]?url|live[_-]?url)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[مخفي]",
         text,
     )
     text = re.sub(r"(https?://[^\s?#]+)[?#][^\s]*", r"\1?[مخفي]", text)
-    return text[:2600]
+    return text[:max(0, int(limit))]
 
 
 def diagnose_failure(error, stage: str, status=None):
@@ -723,10 +723,10 @@ async def notify_admin_diagnostic(bot, stage: str, error, status=None,
         raw,
         "",
         "=== REDACTED TRACEBACK ===",
-        redact_diagnostic_text(trace_text),
+        redact_diagnostic_text(trace_text, limit=60000),
         "",
         "=== ADDITIONAL DIAGNOSTICS ===",
-        redact_diagnostic_text(extra) if extra else "No additional diagnostics supplied.",
+        redact_diagnostic_text(extra, limit=100000) if extra else "No additional diagnostics supplied.",
         "",
         "=== ENVIRONMENT (NON-SECRET) ===",
         f"Python: {__import__('sys').version.split()[0]}",
