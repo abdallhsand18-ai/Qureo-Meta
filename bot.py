@@ -250,8 +250,6 @@ def probe_cloudfront_edges(asset_urls):
                     except Exception:
                         pass
             yield detail_text, details[-1]
-        return all(details), [item[0] for item in []]
-
     def worker(ip):
         rows = []
         ok_all = True
@@ -5127,6 +5125,19 @@ async def login_to_qureo(
                             f"\nتعذرت إعادة فتح Chrome عبر العنوان المرشح: "
                             f"{type(edge_error).__name__}: {str(edge_error)[:180]}"
                         )
+                        for resource in (context, browser, playwright):
+                            try:
+                                if resource is not None:
+                                    await resource.close() if resource is not playwright else await resource.stop()
+                            except Exception:
+                                pass
+                        return {
+                            "ok": False,
+                            "reason": (
+                                "فشلت محاولة إعادة فتح QUREO عبر عنوان CloudFront البديل. "
+                                + edge_probe_summary
+                            ),
+                        }
 
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
