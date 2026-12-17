@@ -462,11 +462,11 @@ def redact_diagnostic_text(value: str) -> str:
         if secret:
             text = text.replace(secret, "[مخفي]")
     text = re.sub(
-        r"(?i)(api[_-]?key|authorization|bearer)(\\s*[:=]\\s*[\"']?)([A-Za-z0-9._-]{12,})",
-        r"\\1\\2[مخفي]",
+        r"""(?i)(api[_-]?key|authorization|bearer)(\s*[:=]\s*["']?)([A-Za-z0-9._-]{12,})""",
+        r"\1\2[مخفي]",
         text,
     )
-    text = re.sub(r"wss://[^\\s'\\\"<>]+", "wss://[مخفي]", text, flags=re.I)
+    text = re.sub(r"""wss://[^\s'"<>]+""", "wss://[مخفي]", text, flags=re.I)
     text = re.sub(
         r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[مخفي]",
@@ -1386,9 +1386,9 @@ async def send_session_file(query, user_id, file_index):
             extension = os.path.splitext(filename)[1].lower()
             expected_signatures = {
                 ".pdf": body.startswith(b"%PDF-"),
-                ".zip": body.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06")),
-                ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
-                ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
+                ".zip": body.startswith((b"PK\x03\x04", b"PK\x05\x06")),
+                ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+                ".jpg": body.startswith(b"\xff\xd8\xff"),
                 ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
             }
             if extension in expected_signatures and not expected_signatures[extension]:
@@ -1404,7 +1404,7 @@ async def send_session_file(query, user_id, file_index):
                 await query.message.reply_document(
                     document=document,
                     filename=filename,
-                    caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\\n{item.get('label', 'ملف درس')[:180]}",
+                    caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\n{item.get('label', 'ملف درس')[:180]}",
                 )
             await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
             return
@@ -1541,7 +1541,7 @@ async def send_session_file(query, user_id, file_index):
 
         filename = None
         disposition = headers_out["content-disposition"]
-        match = re.search(r"filename\\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+        match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
         if match:
             filename = unquote(match.group(1).strip().strip('"'))
         else:
@@ -5591,16 +5591,7 @@ async def login_to_qureo(
             detail += "\n\nتشخيص Chrome وقت الخطأ:\n" + diagnostic_text[:2100]
         if browser_errors:
             detail += "\n\nمحاولات تشغيل المتصفح:\n" + " | ".join(browser_errors)[:700]
-        if context:
-            try:
-                await context.close()
-            except Exception:
-                pass
-        if browser:
-            try:
-                await browser.close()
-            except Exception:
-                pass
+        await close_managed_browser(browser, context)
         try:
             await playwright.stop()
         except Exception:
