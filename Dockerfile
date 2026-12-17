@@ -11,7 +11,6 @@ RUN apt-get update \
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
-RUN playwright install --with-deps chrome
 
 COPY . .
 RUN python -m py_compile bot.py
