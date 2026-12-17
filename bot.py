@@ -1389,7 +1389,7 @@ async def send_session_file(query, user_id, file_index):
                 ".zip": body.startswith((b"PK\x03\x04", b"PK\x05\x06")),
                 ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
                 ".jpg": body.startswith(b"\xff\xd8\xff"),
-                ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
+                ".jpeg": body.startswith(b"\xff\xd8\xff"),
             }
             if extension in expected_signatures and not expected_signatures[extension]:
                 await safe_edit(query, f"محتوى الملف لا يطابق امتداد {extension}؛ تم إيقاف الإرسال.", reply_markup=session_menu_keyboard())
@@ -1569,13 +1569,13 @@ async def send_session_file(query, user_id, file_index):
 
         signatures = {
             ".pdf": body.startswith(b"%PDF-"),
-            ".zip": body.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06")),
+            ".zip": body.startswith((b"PK\x03\x04", b"PK\x05\x06")),
             ".docx": body.startswith(b"PK"),
             ".pptx": body.startswith(b"PK"),
             ".xlsx": body.startswith(b"PK"),
-            ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
-            ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
-            ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
+            ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+            ".jpg": body.startswith(b"\xff\xd8\xff"),
+            ".jpeg": body.startswith(b"\xff\xd8\xff"),
             ".gif": body.startswith((b"GIF87a", b"GIF89a")),
         }
         if extension in signatures and not signatures[extension]:
@@ -1597,7 +1597,7 @@ async def send_session_file(query, user_id, file_index):
             await query.message.reply_document(
                 document=document,
                 filename=filename,
-                caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\\n{item.get('label', 'ملف درس')[:180]}",
+                caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\n{item.get('label', 'ملف درس')[:180]}",
             )
         await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
 
