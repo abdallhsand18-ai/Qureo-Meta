@@ -2,6 +2,7 @@ import asyncio
 import base64
 import logging
 import time
+import traceback
 import hashlib
 import json
 import urllib.request
@@ -367,8 +368,10 @@ async def start_managed_browser(
     """
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
     browser_use_key = os.getenv("BROWSER_USE_API_KEY", "").strip()
+    # Browser Use Cloud is the primary managed browser. Hyperbrowser remains
+    # an independent automatic fallback when its API key is configured.
     requested_provider = str(
-        provider_override or os.getenv("BROWSER_PROVIDER", "hyperbrowser")
+        provider_override or os.getenv("BROWSER_PROVIDER", "browser_use")
     ).strip().lower()
 
     if requested_provider in ("browser_use", "browser-use") or (
@@ -413,7 +416,7 @@ async def start_managed_browser(
             browser_name = f"Browser Use Cloud Chrome {browser.version}"
             logger.info("Connected to Browser Use Cloud session %s", str(session.id)[:12])
             return browser, context, browser_name
-        except Exception:
+        except Exception as browser_use_error:
             if browser is not None:
                 try:
                     await browser.close()
@@ -424,6 +427,20 @@ async def start_managed_browser(
                     await asyncio.to_thread(client.browsers.stop, session.id)
                 except Exception as stop_error:
                     logger.error("Browser Use cleanup failed: %s", type(stop_error).__name__)
+            # Do not recurse between providers: an explicit Browser Use-only
+            # request disables this fallback, and a Browser Use attempt made
+            # from Hyperbrowser recovery also returns its original error.
+            if cloud_key and provider_override not in ("browser_use_only", "browser_use"):
+                logger.warning(
+                    "Browser Use startup failed (%s); trying Hyperbrowser Cloud",
+                    type(browser_use_error).__name__,
+                )
+                return await start_managed_browser(
+                    playwright, viewport, mobile=mobile,
+                    host_resolver_ip=host_resolver_ip,
+                    region_override=region_override,
+                    provider_override="hyperbrowser_only",
+                )
             raise
 
     if requested_provider not in ("hyperbrowser", "hyper-browser"):
@@ -580,6 +597,7 @@ def redact_diagnostic_text(value: str) -> str:
         os.getenv("GEMINI_TASKS_API_KEY", ""),
         os.getenv("GEMINI_IMAGE_API_KEY", ""),
         os.getenv("HYPERBROWSER_API_KEY", ""),
+        os.getenv("BROWSER_USE_API_KEY", ""),
     ):
         if secret:
             text = text.replace(secret, "[مخفي]")
@@ -655,13 +673,14 @@ def diagnose_failure(error, stage: str, status=None):
 async def notify_admin_diagnostic(bot, stage: str, error, status=None,
                                   state="ما زالت المشكلة قائمة", extra: str = "",
                                   category_key: str | None = None):
-    """Send a rate-limited Arabic incident report to the owner."""
+    """Send a concise alert plus a detailed, redacted report capped at 8,000 words."""
     title, cause, solution = diagnose_failure(error, stage, status)
     raw = redact_diagnostic_text(str(error) or type(error).__name__)
+    timestamp = datetime.now(timezone.utc).isoformat()
     try:
         with db_connect() as connection:
             connection.execute("INSERT INTO admin_errors(created_at,stage,title,details,state) VALUES(?,?,?,?, 'new')",
-                (datetime.now(timezone.utc).isoformat(), stage[:180], title[:180], raw[:3000]))
+                (timestamp, stage[:180], title[:180], raw[:3000]))
     except Exception:
         logger.exception("Could not persist admin error report")
     key = category_key or f"{title}:{stage}:{raw[:100]}"
@@ -670,39 +689,85 @@ async def notify_admin_diagnostic(bot, stage: str, error, status=None,
         return False
     _ERROR_NOTIFY_LAST[key] = now
 
-    report = (
+    summary = (
         "🚨 تقرير تشخيص تلقائي — Qureo Meta\n\n"
         f"🔎 نوع الخطأ: {title}\n"
         f"📍 المرحلة: {stage}\n"
         f"🧩 السبب المحتمل: {cause}\n"
         f"🛠 طريقة الحل: {solution}\n"
         f"📌 حالة المشكلة: {state}\n"
-        f"🧾 التفاصيل الأصلية: {raw[:850]}"
+        f"🕒 الوقت: {timestamp}\n"
+        "📎 التقرير الفني الكامل مرفق بصيغة TXT (بحد أقصى 8000 كلمة)."
     )
-    if extra:
-        report += "\n\n📊 تفاصيل إضافية:\n" + redact_diagnostic_text(extra)[:1250]
+    exception_type = type(error).__name__ if error is not None else "Unknown"
+    if isinstance(error, BaseException):
+        try:
+            trace_text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        except Exception:
+            trace_text = "تعذر استخراج traceback."
+    else:
+        trace_text = "لا يتوفر traceback لهذا النوع من البلاغات."
 
-    ADMIN_LOGS.append(
-        f"{datetime.now(timezone.utc).isoformat()} — {title} | {stage} | {state}"
-    )
+    sections = [
+        "QUREO META — FULL TECHNICAL INCIDENT REPORT",
+        f"Timestamp (UTC): {timestamp}",
+        f"Stage: {stage}",
+        f"Category: {title}",
+        f"Likely cause: {cause}",
+        f"Suggested action: {solution}",
+        f"State: {state}",
+        f"HTTP status: {status if status is not None else 'not supplied'}",
+        f"Exception type: {exception_type}",
+        "",
+        "=== REDACTED ERROR DETAILS ===",
+        raw,
+        "",
+        "=== REDACTED TRACEBACK ===",
+        redact_diagnostic_text(trace_text),
+        "",
+        "=== ADDITIONAL DIAGNOSTICS ===",
+        redact_diagnostic_text(extra) if extra else "No additional diagnostics supplied.",
+        "",
+        "=== ENVIRONMENT (NON-SECRET) ===",
+        f"Python: {__import__('sys').version.split()[0]}",
+        f"Configured browser provider: {os.getenv('BROWSER_PROVIDER', 'browser_use')}",
+        f"Browser Use key configured: {'yes' if os.getenv('BROWSER_USE_API_KEY') else 'no'}",
+        f"Hyperbrowser key configured: {'yes' if os.getenv('HYPERBROWSER_API_KEY') else 'no'}",
+        f"Hyperbrowser region: {os.getenv('HYPERBROWSER_REGION', 'europe-west')}",
+        "Secrets, credentials, cookies, authorization headers and session URLs are intentionally excluded.",
+    ]
+    full_report = "\n".join(sections)
+    words = full_report.split()
+    if len(words) > 8000:
+        full_report = " ".join(words[:8000]) + "\n\n[REPORT TRUNCATED AT 8000 WORDS]"
+    report_bytes = full_report.encode("utf-8")
+
+    ADMIN_LOGS.append(f"{timestamp} — {title} | {stage} | {state}")
     del ADMIN_LOGS[:-100]
     try:
-        # Telegram text messages are limited to 4096 characters. Split long
-        # diagnostics into readable chunks with a safety margin.
-        chunks = []
-        remaining = report
-        while remaining:
-            if len(remaining) <= 3500:
-                chunks.append(remaining)
-                break
-            cut = remaining.rfind("\n", 0, 3500)
-            if cut < 1000:
-                cut = 3500
-            chunks.append(remaining[:cut])
-            remaining = remaining[cut:].lstrip("\n")
-        for index, chunk in enumerate(chunks, start=1):
-            prefix = f"📄 جزء {index}/{len(chunks)}\n" if len(chunks) > 1 else ""
-            await bot.send_message(chat_id=ADMIN_ID, text=prefix + chunk)
+        await bot.send_message(chat_id=ADMIN_ID, text=summary)
+        # Send the full report as a file to avoid Telegram's message-length limit.
+        report_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", suffix=".txt", prefix="qureo_diagnostic_",
+                delete=False,
+            ) as report_file:
+                report_file.write(report_bytes)
+                report_path = report_file.name
+            with open(report_path, "rb") as report_file:
+                await bot.send_document(
+                    chat_id=ADMIN_ID,
+                    document=report_file,
+                    filename=f"QureoMeta_Diagnostic_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.txt",
+                    caption=f"التقرير الفني الكامل — {title} (حتى 8000 كلمة)",
+                )
+        finally:
+            if report_path:
+                try:
+                    os.remove(report_path)
+                except OSError:
+                    pass
         return True
     except Exception as send_error:
         logger.warning("Could not send admin diagnostic notification: %s",
