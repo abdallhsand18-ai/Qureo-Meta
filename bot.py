@@ -25,9 +25,8 @@ import ssl
 import http.client
 import concurrent.futures
 
-# Force direct outbound connections: do not inherit proxy settings from the host.
-for _proxy_key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-    os.environ.pop(_proxy_key, None)
+# Keep hosting-provided network/proxy settings intact. Cloud browser traffic is
+# routed by Hyperbrowser; local fallback uses the host's normal network setup.
 
 import re
 import sqlite3
@@ -280,26 +279,84 @@ def probe_cloudfront_edges(asset_urls):
 
 
 async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
-    """Prefer branded stable Google Chrome; fall back to Playwright Chromium."""
+    """Start a managed cloud Chrome session when configured; otherwise use local Chrome.
+
+    Hyperbrowser runs the actual browser outside the EthioDeploy container. This
+    avoids relying on the container's local route to QUREO's CloudFront assets.
+    """
+    cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
+    if cloud_key:
+        try:
+            from hyperbrowser import AsyncHyperbrowser
+
+            client = AsyncHyperbrowser(api_key=cloud_key)
+            session = await client.sessions.create()
+            try:
+                browser = await playwright.chromium.connect_over_cdp(
+                    session.ws_endpoint, timeout=60000
+                )
+                contexts = browser.contexts
+                if contexts:
+                    context = contexts[0]
+                else:
+                    context = await browser.new_context(
+                        viewport=viewport,
+                        locale="en-US",
+                        accept_downloads=True,
+                    )
+                # Remember the cloud session for safe cleanup if the websocket
+                # disconnects unexpectedly or the user ends their session.
+                async def stop_cloud_session():
+                    try:
+                        await client.sessions.stop(session.id)
+                    except Exception as stop_error:
+                        logger.warning(
+                            "Hyperbrowser session cleanup failed: %s",
+                            type(stop_error).__name__,
+                        )
+                browser.on(
+                    "disconnected",
+                    lambda: asyncio.create_task(stop_cloud_session()),
+                )
+                context.set_default_timeout(20000)
+                browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
+                logger.info(
+                    "Connected to Hyperbrowser cloud session %s",
+                    str(session.id)[:12],
+                )
+                return browser, context, browser_name
+            except Exception:
+                try:
+                    await client.sessions.stop(session.id)
+                except Exception:
+                    pass
+                raise
+        except Exception as cloud_error:
+            logger.exception(
+                "Hyperbrowser startup failed: %s",
+                type(cloud_error).__name__,
+            )
+            raise RuntimeError(
+                "تعذر تشغيل متصفح Hyperbrowser السحابي. تحقق من HYPERBROWSER_API_KEY "
+                "وحصة الحساب واتصال API؛ لن أرجع إلى Chrome المحلي بصمت."
+            ) from cloud_error
+
     launch_args = {
         "headless": True,
         "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
     }
-    if host_resolver_ip:
-        try:
-            ipaddress.ip_address(host_resolver_ip)
-            launch_args["args"].append(
-                f"--host-resolver-rules=MAP me-portal.qureo.education {host_resolver_ip},EXCLUDE localhost"
-            )
-        except ValueError:
-            logger.warning("Ignoring invalid QUREO edge IP candidate")
+    # IP pinning is intentionally disabled. CloudFront may use address-specific
+    # routing and pinning can make a valid hostname resolve to a bad edge.
     try:
         browser = await playwright.chromium.launch(channel="chrome", **launch_args)
-        browser_name = f"Google Chrome {browser.version}"
+        browser_name = f"Google Chrome {browser.version} (local fallback)"
     except Exception as chrome_error:
-        logger.warning("Google Chrome launch failed; using bundled Chromium: %s", type(chrome_error).__name__)
+        logger.warning(
+            "Google Chrome launch failed; using bundled Chromium: %s",
+            type(chrome_error).__name__,
+        )
         browser = await playwright.chromium.launch(**launch_args)
-        browser_name = f"Chromium {browser.version} (fallback)"
+        browser_name = f"Chromium {browser.version} (local fallback)"
     try:
         context_options = {
             "viewport": viewport,
@@ -5084,7 +5141,11 @@ async def login_to_qureo(
                 )
 
             edge_probe_summary = ""
-            if not asset_state.get("assetsReady", True) and not is_finance:
+            if (
+                not asset_state.get("assetsReady", True)
+                and not is_finance
+                and not browser_name.startswith("Hyperbrowser")
+            ):
                 # If one CloudFront address is serving a stale/error object, test
                 # every DNS-resolved address using the real hostname for TLS SNI.
                 edge_result = await asyncio.to_thread(
@@ -5102,7 +5163,6 @@ async def login_to_qureo(
                             playwright,
                             viewport={"width": 1365, "height": 900},
                             mobile=False,
-                            host_resolver_ip=candidate_ip,
                         )
                         page = await context.new_page()
                         diagnostics = attach_page_diagnostics(page)
