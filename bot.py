@@ -1409,94 +1409,139 @@ async def send_session_file(query, user_id, file_index):
             await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
             return
 
-        # Retry only transient CDN/network responses. A 403/404 is usually an expired
-        # signed URL, access denial, or missing object and cannot be fixed by retrying.
-        for attempt in range(3):
-            try:
-                response = await session["context"].request.get(
-                    item["url"], headers=headers, timeout=90000
-                )
-                if response.status not in (408, 425, 429, 500, 502, 503, 504):
-                    break
-                last_error = f"HTTP {response.status}"
-                await response.dispose()
-                response = None
-            except Exception as exc:
-                last_error = type(exc).__name__
-                if attempt == 2:
-                    raise
-            if attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
-
-        if response is None:
+        # Fetch ordinary attachments inside the same browser page. With
+        # Hyperbrowser, the remote Chrome (not EthioDeploy's local HTTP client)
+        # must perform the request so its network route and cookies are reused.
+        if page is None or page.is_closed():
             await safe_edit(
                 query,
-                f"تعذر الوصول إلى خادم الملفات بعد 3 محاولات. آخر نتيجة: {last_error or 'اتصال غير مستقر'}.",
+                "انتهت صفحة الدرس؛ افتحها مجددًا ثم حدّث قائمة الملفات.",
+                reply_markup=session_menu_keyboard(),
+            )
+            return
+        parsed_file = urlsplit(str(item.get("url") or ""))
+        if parsed_file.scheme != "https" or not parsed_file.hostname:
+            await safe_edit(query, "رابط الملف غير آمن أو غير صالح؛ تم إيقاف التنزيل.", reply_markup=session_menu_keyboard())
+            return
+
+        try:
+            fetched = await page.evaluate(
+                """async ({url, maxBytes}) => {
+                  try {
+                    const target = new URL(url, location.href);
+                    if (target.protocol !== 'https:' || target.username || target.password) {
+                      return {error: 'unsafe_url'};
+                    }
+                    const response = await fetch(target.href, {
+                      method: 'GET',
+                      credentials: 'include',
+                      cache: 'no-store',
+                      redirect: 'follow'
+                    });
+                    const contentType = response.headers.get('content-type') || '';
+                    const disposition = response.headers.get('content-disposition') || '';
+                    const length = Number(response.headers.get('content-length') || 0);
+                    if (length > maxBytes) return {tooLarge: true, size: length};
+                    if (!response.ok) {
+                      return {
+                        status: response.status,
+                        contentType,
+                        disposition,
+                        finalUrl: response.url
+                      };
+                    }
+                    const blob = await response.blob();
+                    if (!blob.size) return {error: 'empty_file', status: response.status};
+                    if (blob.size > maxBytes) return {tooLarge: true, size: blob.size};
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    let binary = '';
+                    const chunkSize = 0x8000;
+                    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+                    }
+                    return {
+                      status: response.status,
+                      contentType: contentType || blob.type || 'application/octet-stream',
+                      disposition,
+                      finalUrl: response.url,
+                      size: blob.size,
+                      base64: btoa(binary)
+                    };
+                  } catch (error) {
+                    return {
+                      error: String(error && error.message || error).slice(0, 220)
+                    };
+                  }
+                }""",
+                {"url": item["url"], "maxBytes": MAX_DOWNLOAD_BYTES},
+            )
+        except Exception as fetch_error:
+            logger.warning("Browser-side lesson download failed: %s", type(fetch_error).__name__)
+            await safe_edit(
+                query,
+                "تعذر تنزيل الملف من داخل متصفح المنصة. قد يمنع خادم الملفات المشاركة عبر CORS، "
+                "أو انتهت صلاحية الرابط. حدّث قائمة الملفات من صفحة الدرس ثم جرّب مجددًا.",
                 reply_markup=session_menu_keyboard(),
             )
             return
 
-        headers_out = response.headers
-        status = response.status
-        cdn_cache = headers_out.get("x-cache", "")
-        cdn_id = headers_out.get("x-amz-cf-id", "")
-        content_type = headers_out.get("content-type", "").split(";", 1)[0].strip().lower()
-
-        if not response.ok:
-            if status == 403 and (cdn_cache or cdn_id):
+        if fetched.get("tooLarge"):
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+        if fetched.get("error"):
+            await safe_edit(
+                query,
+                "تعذر قراءة الملف من متصفح المنصة: " + str(fetched.get("error"))[:180]
+                + ". حدّث قائمة الملفات وجرب مجددًا.",
+                reply_markup=session_menu_keyboard(),
+            )
+            return
+        status = int(fetched.get("status") or 0)
+        if status < 200 or status >= 300:
+            if status == 403:
                 message = (
-                    "رفض CloudFront طلب الملف (HTTP 403). غالبًا الرابط المؤقت انتهت صلاحيته "
-                    "أو أن الموقع لم يمنح هذه الجلسة صلاحية تنزيله. حدّث قائمة الملفات من داخل الدرس "
-                    "ثم جرّب مرة أخرى."
+                    "رفض خادم الملفات الطلب (HTTP 403). غالبًا انتهت صلاحية الرابط المؤقت "
+                    "أو أن المنصة لم تمنح الجلسة صلاحية تنزيله. حدّث قائمة الملفات ثم جرّب."
                 )
             elif status == 404:
                 message = "الملف غير موجود على خادم التوزيع (HTTP 404). قد يكون الرابط قديمًا أو تغيّر."
             elif status in (408, 425, 429, 500, 502, 503, 504):
-                message = f"خادم الملفات/CloudFront لم يستجب بنجاح (HTTP {status}) بعد إعادة المحاولة."
+                message = f"خادم الملفات لم يستجب بنجاح (HTTP {status}). حاول مرة أخرى لاحقًا."
             else:
-                message = f"تعذر تنزيل الملف: HTTP {status}."
-            logger.warning(
-                "Lesson download HTTP failure: status=%s cdn=%s cache=%s",
-                status, bool(cdn_id), cdn_cache[:80]
-            )
+                message = f"تعذر تنزيل الملف: HTTP {status or 'غير معروف'}."
             await safe_edit(query, message, reply_markup=session_menu_keyboard())
             return
 
-        content_length = headers_out.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > MAX_DOWNLOAD_BYTES:
-            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
-            return
-
-        body = await response.body()
+        try:
+            body = base64.b64decode(fetched.get("base64") or "", validate=True)
+        except Exception:
+            body = b""
         if not body:
-            await safe_edit(query, "الملف وصل فارغًا؛ لم يتم إرساله.", reply_markup=session_menu_keyboard())
+            await safe_edit(query, "وصل رد فارغ أو غير صالح؛ لم يتم إرسال أي ملف.", reply_markup=session_menu_keyboard())
             return
         if len(body) > MAX_DOWNLOAD_BYTES:
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
+
+        headers_out = {
+            "content-type": str(fetched.get("contentType") or "").split(";", 1)[0].strip().lower(),
+            "content-disposition": str(fetched.get("disposition") or ""),
+        }
+        content_type = headers_out["content-type"]
         prefix = body[:1024].lstrip().lower()
         if content_type in {"text/html", "application/xhtml+xml"} or prefix.startswith(
             (b"<!doctype html", b"<html", b"<?xml")
         ):
-            # CloudFront request IDs are useful for the platform operator, but never expose
-            # signed query strings or credentials from the requested URL.
-            logger.warning(
-                "CDN returned HTML instead of attachment: status=%s type=%s cache=%s request_id=%s",
-                status, content_type, cdn_cache[:80], cdn_id[:80]
+            await safe_edit(
+                query,
+                "خادم الملفات أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا.",
+                reply_markup=session_menu_keyboard(),
             )
-            if cdn_id or cdn_cache:
-                message = (
-                    "CloudFront أعاد صفحة HTML بدل الملف المطلوب (HTTP 200 لا يعني أن الملف سليم). "
-                    "لم أرسل محتوى تالفًا. المشكلة في استجابة رابط الملف أو صلاحية الوصول إليه من الموقع."
-                )
-            else:
-                message = "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا."
-            await safe_edit(query, message, reply_markup=session_menu_keyboard())
             return
 
-        disposition = headers_out.get("content-disposition", "")
         filename = None
-        match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+        disposition = headers_out["content-disposition"]
+        match = re.search(r"filename\\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
         if match:
             filename = unquote(match.group(1).strip().strip('"'))
         else:
@@ -1504,42 +1549,55 @@ async def send_session_file(query, user_id, file_index):
             if match:
                 filename = match.group(1).strip()
         if not filename:
-            filename = urlsplit(response.url or item["url"]).path.rsplit("/", 1)[-1]
-        filename = safe_download_filename(filename, "qureo-lesson-file")
+            filename = urlsplit(fetched.get("finalUrl") or item["url"]).path.rsplit("/", 1)[-1]
+        filename = safe_download_filename(filename or item.get("label"), "qureo-lesson-file")
         extension = os.path.splitext(filename)[1].lower()
+        if not extension:
+            extension_by_type = {
+                "application/pdf": ".pdf",
+                "application/zip": ".zip",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+                "image/png": ".png",
+                "image/jpeg": ".jpg",
+                "image/webp": ".webp",
+                "text/csv": ".csv",
+            }
+            extension = extension_by_type.get(content_type, ".bin")
+            filename += extension
 
         signatures = {
             ".pdf": body.startswith(b"%PDF-"),
-            ".zip": body.startswith(b"PK\x03\x04") or body.startswith(b"PK\x05\x06"),
+            ".zip": body.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06")),
             ".docx": body.startswith(b"PK"),
             ".pptx": body.startswith(b"PK"),
             ".xlsx": body.startswith(b"PK"),
-            ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
-            ".jpg": body.startswith(b"\xff\xd8\xff"),
-            ".jpeg": body.startswith(b"\xff\xd8\xff"),
+            ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
+            ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
+            ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
             ".gif": body.startswith((b"GIF87a", b"GIF89a")),
         }
         if extension in signatures and not signatures[extension]:
             await safe_edit(
                 query,
-                f"المحتوى الذي أعاده الخادم لا يطابق امتداد الملف {extension}؛ تم إيقاف الإرسال لحمايتك من ملف تالف.",
+                f"المحتوى الذي أعاده الخادم لا يطابق امتداد الملف {extension}؛ تم إيقاف الإرسال.",
                 reply_markup=session_menu_keyboard(),
             )
             return
 
         user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
         os.makedirs(user_dir, mode=0o700, exist_ok=True)
-        suffix = extension[:12]
-        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=suffix, dir=user_dir)
+        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=extension[:12], dir=user_dir)
         with os.fdopen(fd, "wb") as output:
             output.write(body)
 
-        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من محتواه. جارٍ إرساله...", reply_markup=None)
+        await safe_edit(query, f"⏳ تم تنزيل «{filename}» من متصفح المنصة والتحقق من محتواه. جارٍ إرساله...", reply_markup=None)
         with open(local_path, "rb") as document:
             await query.message.reply_document(
                 document=document,
                 filename=filename,
-                caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\n{item.get('label', 'ملف درس')[:180]}",
+                caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\\n{item.get('label', 'ملف درس')[:180]}",
             )
         await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
 
@@ -1551,11 +1609,6 @@ async def send_session_file(query, user_id, file_index):
             reply_markup=session_menu_keyboard(),
         )
     finally:
-        if response is not None:
-            try:
-                await response.dispose()
-            except Exception:
-                pass
         if local_path and os.path.isfile(local_path):
             try:
                 os.remove(local_path)
