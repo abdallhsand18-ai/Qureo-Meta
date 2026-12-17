@@ -75,6 +75,7 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
+CLOUD_BROWSER_SESSIONS: Dict[int, Dict[str, Any]] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
@@ -278,75 +279,123 @@ def probe_cloudfront_edges(asset_urls):
     return {"selected_ip": selected, "summary": "\n".join(lines)[:1200]}
 
 
-async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
-    """Start a managed cloud Chrome session when configured; otherwise use local Chrome.
+async def _stop_cloud_browser_session(browser):
+    """Stop a Hyperbrowser session and close its SDK client exactly once."""
+    if browser is None:
+        return
+    state = CLOUD_BROWSER_SESSIONS.pop(id(browser), None)
+    if not state:
+        return
+    client = state.get("client")
+    session_id = state.get("session_id")
+    try:
+        if client and session_id:
+            await client.sessions.stop(session_id)
+    except Exception as exc:
+        logger.warning("Hyperbrowser session stop failed: %s", type(exc).__name__)
+    finally:
+        if client:
+            try:
+                await client.__aexit__(None, None, None)
+            except Exception as exc:
+                logger.warning("Hyperbrowser client close failed: %s", type(exc).__name__)
 
-    Hyperbrowser runs the actual browser outside the EthioDeploy container. This
-    avoids relying on the container's local route to QUREO's CloudFront assets.
+
+async def close_managed_browser(browser, context=None):
+    """Close Playwright context/browser and release any remote cloud session."""
+    if context is not None:
+        try:
+            await context.close()
+        except Exception as exc:
+            logger.debug("Browser context close skipped: %s", type(exc).__name__)
+    if browser is not None:
+        try:
+            await browser.close()
+        except Exception as exc:
+            logger.debug("Browser close skipped: %s", type(exc).__name__)
+        finally:
+            await _stop_cloud_browser_session(browser)
+
+
+def _schedule_cloud_browser_cleanup(browser):
+    try:
+        asyncio.get_running_loop().create_task(_stop_cloud_browser_session(browser))
+    except RuntimeError:
+        logger.warning("No active event loop to clean up disconnected Hyperbrowser session")
+
+
+async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
+    """Use Hyperbrowser Cloud Chrome for production browser sessions.
+
+    A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
+    This prevents an incorrectly configured deployment from silently reverting
+    to the same EthioDeploy network route that previously returned HTML for JS.
     """
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
     if cloud_key:
-        try:
-            from hyperbrowser import AsyncHyperbrowser
+        from hyperbrowser import AsyncHyperbrowser
 
-            client = AsyncHyperbrowser(api_key=cloud_key)
-            session = await client.sessions.create()
-            try:
-                browser = await playwright.chromium.connect_over_cdp(
-                    session.ws_endpoint, timeout=60000
+        client = AsyncHyperbrowser(api_key=cloud_key)
+        await client.__aenter__()
+        cloud_session = None
+        browser = None
+        try:
+            cloud_session = await client.sessions.create()
+            if not getattr(cloud_session, "ws_endpoint", None):
+                raise RuntimeError("Hyperbrowser session response did not include ws_endpoint")
+            browser = await playwright.chromium.connect_over_cdp(
+                cloud_session.ws_endpoint, timeout=60000
+            )
+            contexts = browser.contexts
+            if contexts:
+                context = contexts[0]
+            else:
+                context = await browser.new_context(
+                    viewport=viewport,
+                    locale="en-US",
+                    accept_downloads=True,
                 )
-                contexts = browser.contexts
-                if contexts:
-                    context = contexts[0]
-                else:
-                    context = await browser.new_context(
-                        viewport=viewport,
-                        locale="en-US",
-                        accept_downloads=True,
-                    )
-                # Remember the cloud session for safe cleanup if the websocket
-                # disconnects unexpectedly or the user ends their session.
-                async def stop_cloud_session():
-                    try:
-                        await client.sessions.stop(session.id)
-                    except Exception as stop_error:
-                        logger.warning(
-                            "Hyperbrowser session cleanup failed: %s",
-                            type(stop_error).__name__,
-                        )
-                browser.on(
-                    "disconnected",
-                    lambda: asyncio.create_task(stop_cloud_session()),
-                )
-                context.set_default_timeout(20000)
-                browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
-                logger.info(
-                    "Connected to Hyperbrowser cloud session %s",
-                    str(session.id)[:12],
-                )
-                return browser, context, browser_name
-            except Exception:
+            context.set_default_timeout(20000)
+            CLOUD_BROWSER_SESSIONS[id(browser)] = {
+                "client": client,
+                "session_id": cloud_session.id,
+                "live_url": getattr(cloud_session, "live_url", None),
+            }
+            browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
+            browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
+            logger.info(
+                "Connected to Hyperbrowser cloud session %s",
+                str(cloud_session.id)[:12],
+            )
+            return browser, context, browser_name
+        except Exception:
+            if browser is not None:
                 try:
-                    await client.sessions.stop(session.id)
+                    await browser.close()
                 except Exception:
                     pass
-                raise
-        except Exception as cloud_error:
-            logger.exception(
-                "Hyperbrowser startup failed: %s",
-                type(cloud_error).__name__,
-            )
-            raise RuntimeError(
-                "تعذر تشغيل متصفح Hyperbrowser السحابي. تحقق من HYPERBROWSER_API_KEY "
-                "وحصة الحساب واتصال API؛ لن أرجع إلى Chrome المحلي بصمت."
-            ) from cloud_error
+            if cloud_session is not None:
+                try:
+                    await client.sessions.stop(cloud_session.id)
+                except Exception:
+                    pass
+            try:
+                await client.__aexit__(None, None, None)
+            except Exception:
+                pass
+            raise
+
+    if os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1":
+        raise RuntimeError(
+            "متغير HYPERBROWSER_API_KEY غير موجود. "
+            "أضف المفتاح في Environment Variables أو فعّل HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1 "
+            "للتطوير المحلي فقط."
+        )
 
     launch_args = {
         "headless": True,
         "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
     }
-    # IP pinning is intentionally disabled. CloudFront may use address-specific
-    # routing and pinning can make a valid hostname resolve to a bad edge.
     try:
         browser = await playwright.chromium.launch(channel="chrome", **launch_args)
         browser_name = f"Google Chrome {browser.version} (local fallback)"
@@ -403,9 +452,21 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
 def redact_diagnostic_text(value: str) -> str:
     """Remove tokens and credential-like values before sending diagnostics."""
     text = str(value or "")
-    for secret in (TOKEN,):
+    for secret in (
+        TOKEN,
+        os.getenv("GEMINI_API_KEY", ""),
+        os.getenv("GEMINI_TASKS_API_KEY", ""),
+        os.getenv("GEMINI_IMAGE_API_KEY", ""),
+        os.getenv("HYPERBROWSER_API_KEY", ""),
+    ):
         if secret:
             text = text.replace(secret, "[مخفي]")
+    text = re.sub(
+        r"""(?i)(api[_-]?key|authorization|bearer)(\s*[:=]\s*["']?)([A-Za-z0-9._-]{12,})""",
+        r"\1\2[مخفي]",
+        text,
+    )
+    text = re.sub(r"""wss://[^\s'"<>]+""", "wss://[مخفي]", text, flags=re.I)
     text = re.sub(
         r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[مخفي]",
@@ -1325,10 +1386,10 @@ async def send_session_file(query, user_id, file_index):
             extension = os.path.splitext(filename)[1].lower()
             expected_signatures = {
                 ".pdf": body.startswith(b"%PDF-"),
-                ".zip": body.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06")),
-                ".png": body.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
-                ".jpg": body.startswith(b"\\xff\\xd8\\xff"),
-                ".jpeg": body.startswith(b"\\xff\\xd8\\xff"),
+                ".zip": body.startswith((b"PK\x03\x04", b"PK\x05\x06")),
+                ".png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+                ".jpg": body.startswith(b"\xff\xd8\xff"),
+                ".jpeg": body.startswith(b"\xff\xd8\xff"),
             }
             if extension in expected_signatures and not expected_signatures[extension]:
                 await safe_edit(query, f"محتوى الملف لا يطابق امتداد {extension}؛ تم إيقاف الإرسال.", reply_markup=session_menu_keyboard())
@@ -1343,98 +1404,143 @@ async def send_session_file(query, user_id, file_index):
                 await query.message.reply_document(
                     document=document,
                     filename=filename,
-                    caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\\n{item.get('label', 'ملف درس')[:180]}",
+                    caption=f"📚 ملف من {session.get('platform_label', 'QUREO')}\n{item.get('label', 'ملف درس')[:180]}",
                 )
             await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
             return
 
-        # Retry only transient CDN/network responses. A 403/404 is usually an expired
-        # signed URL, access denial, or missing object and cannot be fixed by retrying.
-        for attempt in range(3):
-            try:
-                response = await session["context"].request.get(
-                    item["url"], headers=headers, timeout=90000
-                )
-                if response.status not in (408, 425, 429, 500, 502, 503, 504):
-                    break
-                last_error = f"HTTP {response.status}"
-                await response.dispose()
-                response = None
-            except Exception as exc:
-                last_error = type(exc).__name__
-                if attempt == 2:
-                    raise
-            if attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
-
-        if response is None:
+        # Fetch ordinary attachments inside the same browser page. With
+        # Hyperbrowser, the remote Chrome (not EthioDeploy's local HTTP client)
+        # must perform the request so its network route and cookies are reused.
+        if page is None or page.is_closed():
             await safe_edit(
                 query,
-                f"تعذر الوصول إلى خادم الملفات بعد 3 محاولات. آخر نتيجة: {last_error or 'اتصال غير مستقر'}.",
+                "انتهت صفحة الدرس؛ افتحها مجددًا ثم حدّث قائمة الملفات.",
+                reply_markup=session_menu_keyboard(),
+            )
+            return
+        parsed_file = urlsplit(str(item.get("url") or ""))
+        if parsed_file.scheme != "https" or not parsed_file.hostname:
+            await safe_edit(query, "رابط الملف غير آمن أو غير صالح؛ تم إيقاف التنزيل.", reply_markup=session_menu_keyboard())
+            return
+
+        try:
+            fetched = await page.evaluate(
+                """async ({url, maxBytes}) => {
+                  try {
+                    const target = new URL(url, location.href);
+                    if (target.protocol !== 'https:' || target.username || target.password) {
+                      return {error: 'unsafe_url'};
+                    }
+                    const response = await fetch(target.href, {
+                      method: 'GET',
+                      credentials: 'include',
+                      cache: 'no-store',
+                      redirect: 'follow'
+                    });
+                    const contentType = response.headers.get('content-type') || '';
+                    const disposition = response.headers.get('content-disposition') || '';
+                    const length = Number(response.headers.get('content-length') || 0);
+                    if (length > maxBytes) return {tooLarge: true, size: length};
+                    if (!response.ok) {
+                      return {
+                        status: response.status,
+                        contentType,
+                        disposition,
+                        finalUrl: response.url
+                      };
+                    }
+                    const blob = await response.blob();
+                    if (!blob.size) return {error: 'empty_file', status: response.status};
+                    if (blob.size > maxBytes) return {tooLarge: true, size: blob.size};
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    let binary = '';
+                    const chunkSize = 0x8000;
+                    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+                    }
+                    return {
+                      status: response.status,
+                      contentType: contentType || blob.type || 'application/octet-stream',
+                      disposition,
+                      finalUrl: response.url,
+                      size: blob.size,
+                      base64: btoa(binary)
+                    };
+                  } catch (error) {
+                    return {
+                      error: String(error && error.message || error).slice(0, 220)
+                    };
+                  }
+                }""",
+                {"url": item["url"], "maxBytes": MAX_DOWNLOAD_BYTES},
+            )
+        except Exception as fetch_error:
+            logger.warning("Browser-side lesson download failed: %s", type(fetch_error).__name__)
+            await safe_edit(
+                query,
+                "تعذر تنزيل الملف من داخل متصفح المنصة. قد يمنع خادم الملفات المشاركة عبر CORS، "
+                "أو انتهت صلاحية الرابط. حدّث قائمة الملفات من صفحة الدرس ثم جرّب مجددًا.",
                 reply_markup=session_menu_keyboard(),
             )
             return
 
-        headers_out = response.headers
-        status = response.status
-        cdn_cache = headers_out.get("x-cache", "")
-        cdn_id = headers_out.get("x-amz-cf-id", "")
-        content_type = headers_out.get("content-type", "").split(";", 1)[0].strip().lower()
-
-        if not response.ok:
-            if status == 403 and (cdn_cache or cdn_id):
+        if fetched.get("tooLarge"):
+            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
+            return
+        if fetched.get("error"):
+            await safe_edit(
+                query,
+                "تعذر قراءة الملف من متصفح المنصة: " + str(fetched.get("error"))[:180]
+                + ". حدّث قائمة الملفات وجرب مجددًا.",
+                reply_markup=session_menu_keyboard(),
+            )
+            return
+        status = int(fetched.get("status") or 0)
+        if status < 200 or status >= 300:
+            if status == 403:
                 message = (
-                    "رفض CloudFront طلب الملف (HTTP 403). غالبًا الرابط المؤقت انتهت صلاحيته "
-                    "أو أن الموقع لم يمنح هذه الجلسة صلاحية تنزيله. حدّث قائمة الملفات من داخل الدرس "
-                    "ثم جرّب مرة أخرى."
+                    "رفض خادم الملفات الطلب (HTTP 403). غالبًا انتهت صلاحية الرابط المؤقت "
+                    "أو أن المنصة لم تمنح الجلسة صلاحية تنزيله. حدّث قائمة الملفات ثم جرّب."
                 )
             elif status == 404:
                 message = "الملف غير موجود على خادم التوزيع (HTTP 404). قد يكون الرابط قديمًا أو تغيّر."
             elif status in (408, 425, 429, 500, 502, 503, 504):
-                message = f"خادم الملفات/CloudFront لم يستجب بنجاح (HTTP {status}) بعد إعادة المحاولة."
+                message = f"خادم الملفات لم يستجب بنجاح (HTTP {status}). حاول مرة أخرى لاحقًا."
             else:
-                message = f"تعذر تنزيل الملف: HTTP {status}."
-            logger.warning(
-                "Lesson download HTTP failure: status=%s cdn=%s cache=%s",
-                status, bool(cdn_id), cdn_cache[:80]
-            )
+                message = f"تعذر تنزيل الملف: HTTP {status or 'غير معروف'}."
             await safe_edit(query, message, reply_markup=session_menu_keyboard())
             return
 
-        content_length = headers_out.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > MAX_DOWNLOAD_BYTES:
-            await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
-            return
-
-        body = await response.body()
+        try:
+            body = base64.b64decode(fetched.get("base64") or "", validate=True)
+        except Exception:
+            body = b""
         if not body:
-            await safe_edit(query, "الملف وصل فارغًا؛ لم يتم إرساله.", reply_markup=session_menu_keyboard())
+            await safe_edit(query, "وصل رد فارغ أو غير صالح؛ لم يتم إرسال أي ملف.", reply_markup=session_menu_keyboard())
             return
         if len(body) > MAX_DOWNLOAD_BYTES:
             await safe_edit(query, "حجم الملف أكبر من الحد الآمن للإرسال (45 MB).", reply_markup=session_menu_keyboard())
             return
+
+        headers_out = {
+            "content-type": str(fetched.get("contentType") or "").split(";", 1)[0].strip().lower(),
+            "content-disposition": str(fetched.get("disposition") or ""),
+        }
+        content_type = headers_out["content-type"]
         prefix = body[:1024].lstrip().lower()
         if content_type in {"text/html", "application/xhtml+xml"} or prefix.startswith(
             (b"<!doctype html", b"<html", b"<?xml")
         ):
-            # CloudFront request IDs are useful for the platform operator, but never expose
-            # signed query strings or credentials from the requested URL.
-            logger.warning(
-                "CDN returned HTML instead of attachment: status=%s type=%s cache=%s request_id=%s",
-                status, content_type, cdn_cache[:80], cdn_id[:80]
+            await safe_edit(
+                query,
+                "خادم الملفات أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا.",
+                reply_markup=session_menu_keyboard(),
             )
-            if cdn_id or cdn_cache:
-                message = (
-                    "CloudFront أعاد صفحة HTML بدل الملف المطلوب (HTTP 200 لا يعني أن الملف سليم). "
-                    "لم أرسل محتوى تالفًا. المشكلة في استجابة رابط الملف أو صلاحية الوصول إليه من الموقع."
-                )
-            else:
-                message = "الخادم أعاد صفحة HTML بدل الملف المطلوب؛ لم أرسل ملفًا تالفًا."
-            await safe_edit(query, message, reply_markup=session_menu_keyboard())
             return
 
-        disposition = headers_out.get("content-disposition", "")
         filename = None
+        disposition = headers_out["content-disposition"]
         match = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
         if match:
             filename = unquote(match.group(1).strip().strip('"'))
@@ -1443,13 +1549,27 @@ async def send_session_file(query, user_id, file_index):
             if match:
                 filename = match.group(1).strip()
         if not filename:
-            filename = urlsplit(response.url or item["url"]).path.rsplit("/", 1)[-1]
-        filename = safe_download_filename(filename, "qureo-lesson-file")
+            filename = urlsplit(fetched.get("finalUrl") or item["url"]).path.rsplit("/", 1)[-1]
+        filename = safe_download_filename(filename or item.get("label"), "qureo-lesson-file")
         extension = os.path.splitext(filename)[1].lower()
+        if not extension:
+            extension_by_type = {
+                "application/pdf": ".pdf",
+                "application/zip": ".zip",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+                "image/png": ".png",
+                "image/jpeg": ".jpg",
+                "image/webp": ".webp",
+                "text/csv": ".csv",
+            }
+            extension = extension_by_type.get(content_type, ".bin")
+            filename += extension
 
         signatures = {
             ".pdf": body.startswith(b"%PDF-"),
-            ".zip": body.startswith(b"PK\x03\x04") or body.startswith(b"PK\x05\x06"),
+            ".zip": body.startswith((b"PK\x03\x04", b"PK\x05\x06")),
             ".docx": body.startswith(b"PK"),
             ".pptx": body.startswith(b"PK"),
             ".xlsx": body.startswith(b"PK"),
@@ -1461,19 +1581,18 @@ async def send_session_file(query, user_id, file_index):
         if extension in signatures and not signatures[extension]:
             await safe_edit(
                 query,
-                f"المحتوى الذي أعاده الخادم لا يطابق امتداد الملف {extension}؛ تم إيقاف الإرسال لحمايتك من ملف تالف.",
+                f"المحتوى الذي أعاده الخادم لا يطابق امتداد الملف {extension}؛ تم إيقاف الإرسال.",
                 reply_markup=session_menu_keyboard(),
             )
             return
 
         user_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
         os.makedirs(user_dir, mode=0o700, exist_ok=True)
-        suffix = extension[:12]
-        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=suffix, dir=user_dir)
+        fd, local_path = tempfile.mkstemp(prefix="qureo_", suffix=extension[:12], dir=user_dir)
         with os.fdopen(fd, "wb") as output:
             output.write(body)
 
-        await safe_edit(query, f"⏳ تم تنزيل «{filename}» والتحقق من محتواه. جارٍ إرساله...", reply_markup=None)
+        await safe_edit(query, f"⏳ تم تنزيل «{filename}» من متصفح المنصة والتحقق من محتواه. جارٍ إرساله...", reply_markup=None)
         with open(local_path, "rb") as document:
             await query.message.reply_document(
                 document=document,
@@ -1490,11 +1609,6 @@ async def send_session_file(query, user_id, file_index):
             reply_markup=session_menu_keyboard(),
         )
     finally:
-        if response is not None:
-            try:
-                await response.dispose()
-            except Exception:
-                pass
         if local_path and os.path.isfile(local_path):
             try:
                 os.remove(local_path)
@@ -3742,14 +3856,23 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # from the same EthioDeploy container. Only valid JS responses can
             # ever be considered for a future local asset cache; HTML fallbacks
             # are reported and never saved/executed as JavaScript.
-            origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
+            if browser_name.startswith("Hyperbrowser"):
+                origin_diagnostic = (
+                    "تم استبعاد طلب HTTP المحلي؛ المتصفح يعمل داخل Hyperbrowser، "
+                    "ولذلك يجب تقييم تحميل الأصول من استجابات Chrome السحابي نفسها."
+                )
+            else:
+                origin_diagnostic = await diagnose_origin_from_python(
+                    diagnostics.get("script_asset_urls", [])
+                )
+
             text = (
                 f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
                 f"HTTP: {status}\n"
                 f"الرابط النهائي: {safe_page_url(probe_page.url)}\n"
                 f"عنوان الصفحة: {title or 'غير متاح'}\n"
                 f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\n\n"
-                "🧪 مقارنة ملفات JavaScript من نفس الاستضافة:\n"
+                "🧪 تشخيص مسار تحميل ملفات JavaScript:\n"
                 + origin_diagnostic[:1550] + "\n\n"
                 + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
                 + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n\n"
@@ -3775,16 +3898,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 + "\n\nتم إرسال تقرير تشخيص للإدارة. تأكد من تثبيت Google Chrome واعتمادياته في الاستضافة."
             )[:3900]
         finally:
-            if probe_context:
-                try:
-                    await probe_context.close()
-                except Exception:
-                    pass
-            if browser:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
+            await close_managed_browser(browser, probe_context)
             if playwright:
                 try:
                     await playwright.stop()
@@ -4486,7 +4600,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_edit(query, "🧠 Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
         try:
-            result = await solve_activity(page, gemini_text, max_attempts=2)
+            result = await solve_activity(
+                page,
+                lambda prompt, max_tokens: gemini_text(
+                    prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
+                ),
+                max_attempts=2,
+            )
             status = result.get("status", "unknown")
             title = result.get("title") or "الدرس الحالي"
             if status == "verified":
@@ -5155,8 +5275,7 @@ async def login_to_qureo(
                 candidate_ip = edge_result.get("selected_ip")
                 if candidate_ip:
                     try:
-                        await context.close()
-                        await browser.close()
+                        await close_managed_browser(browser, context)
                         await playwright.stop()
                         playwright = await async_playwright().start()
                         browser, context, browser_name = await start_managed_browser(
@@ -5185,12 +5304,11 @@ async def login_to_qureo(
                             f"\nتعذرت إعادة فتح Chrome عبر العنوان المرشح: "
                             f"{type(edge_error).__name__}: {str(edge_error)[:180]}"
                         )
-                        for resource in (context, browser, playwright):
-                            try:
-                                if resource is not None:
-                                    await resource.close() if resource is not playwright else await resource.stop()
-                            except Exception:
-                                pass
+                        await close_managed_browser(browser, context)
+                        try:
+                            await playwright.stop()
+                        except Exception:
+                            pass
                         return {
                             "ok": False,
                             "reason": (
@@ -5211,8 +5329,7 @@ async def login_to_qureo(
                 python_origin_diagnostic = await diagnose_origin_from_python(
                     diagnostics.get("script_asset_urls", []), origin_url=entry_url
                 )
-                await context.close()
-                await browser.close()
+                await close_managed_browser(browser, context)
                 await playwright.stop()
                 return {
                     "ok": False,
@@ -5220,7 +5337,7 @@ async def login_to_qureo(
                         f"تعذر تحميل تطبيق {platform_label} لأن ملفات JavaScript لم تُحمّل بشكل سليم؛ "
                         "ولذلك لم يتم بدء تسجيل الدخول. "
                         + cache_retry_note
-                        + "\n\n🧪 مقارنة User-Agent من نفس الاستضافة:\n"
+                        + "\n\n🧪 مقارنة HTTP من حاوية EthioDeploy (ليست من متصفح Hyperbrowser):\n"
                         + python_origin_diagnostic[:1450]
                         + ("\n\n" + edge_probe_summary if edge_probe_summary else "")
                         + "\n\nتفاصيل المتصفح:\n"
@@ -5243,8 +5360,7 @@ async def login_to_qureo(
                 body_excerpt = (await page.locator("body").inner_text())[:500]
             except Exception:
                 body_excerpt = "لا يوجد نص ظاهر"
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5372,8 +5488,7 @@ async def login_to_qureo(
                 f"النص الظاهر: {visible_text[:300]} | "
                 f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
             )
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5414,8 +5529,7 @@ async def login_to_qureo(
             "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
         ]
         if any(word in body_text for word in failure_words):
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
 
@@ -5428,8 +5542,7 @@ async def login_to_qureo(
         authenticated_content_visible = any(marker in body_text for marker in auth_markers)
         login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
         if login_form_visible or login_route_still_open:
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5459,6 +5572,10 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
+            "cloud_live_url": (
+                CLOUD_BROWSER_SESSIONS.get(id(browser), {}).get("live_url")
+                if browser else None
+            ),
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
@@ -5474,16 +5591,7 @@ async def login_to_qureo(
             detail += "\n\nتشخيص Chrome وقت الخطأ:\n" + diagnostic_text[:2100]
         if browser_errors:
             detail += "\n\nمحاولات تشغيل المتصفح:\n" + " | ".join(browser_errors)[:700]
-        if context:
-            try:
-                await context.close()
-            except Exception:
-                pass
-        if browser:
-            try:
-                await browser.close()
-            except Exception:
-                pass
+        await close_managed_browser(browser, context)
         try:
             await playwright.stop()
         except Exception:
@@ -5497,14 +5605,7 @@ async def close_user_session(user_id: int):
     if not session:
         return
 
-    for key in ("context", "browser"):
-        item = session.get(key)
-        if item:
-            try:
-                await item.close()
-            except Exception:
-                pass
-
+    await close_managed_browser(session.get("browser"), session.get("context"))
 
     shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
 

@@ -8,6 +8,7 @@ Set these in the hosting provider's **Secrets / Environment Variables** section.
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
 - `GEMINI_API_KEY`: General Gemini text key, used for research and the owner assistant.
+- `HYPERBROWSER_API_KEY`: Required in production for the remote Chrome browser that opens QUREO and SPX.
 - `GEMINI_TASKS_API_KEY`: Optional dedicated text key for AI employee tasks. If empty, the bot falls back to `GEMINI_API_KEY`.
 - `GEMINI_IMAGE_API_KEY`: Optional dedicated image-generation key. If empty, the bot falls back to `GEMINI_API_KEY`.
 
@@ -18,6 +19,7 @@ Optional settings:
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
 - `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
+- `HYPERBROWSER_ALLOW_LOCAL_FALLBACK`: Defaults to `0`; set to `1` only for local development without Hyperbrowser.
 
 See `.env.example` for a template. Never paste API keys into GitHub files or Telegram messages.
 
@@ -51,11 +53,11 @@ The repository is configured to run with:
 python bot.py
 ```
 
-The Dockerfile installs the Python dependencies and Chrome for Playwright. Configure the required environment variables in the host before starting the service. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
+The Dockerfile installs the Python dependencies only. QUREO/SPX sessions use Hyperbrowser Cloud Chrome, so a local Chrome download is not required. Configure `BOT_TOKEN`, `GEMINI_API_KEY`, and `HYPERBROWSER_API_KEY` in the host before starting the service. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
 
 
 ## Lesson and practice solver
 
 The session assistant exposes lesson navigation and a Gemini-powered practice solver for visible lesson activities. The solver reads the current page, maps visible multiple-choice, text, and dropdown controls, and uses only a clearly labelled check-answer button. It reports success only when the page exposes a positive result signal. It does not claim that a chapter is complete based only on filled answers. Exam, quiz, and assessment-like pages are excluded. Existing browser login, session handling, progress inspection, and lesson-file download features remain in place.
 
-The actual QUREO and SPX page layouts can change. Verify the selectors and platform feedback against a real lesson page before relying on automated results; a missing or ambiguous control is reported as unverified rather than treated as success.
+The actual QUREO and SPX page layouts can change. Verify the selectors and platform feedback against a real lesson page before relying on automated results; a missing or ambiguous control is reported as unverified rather than treated as success. The solver uses `GEMINI_TASKS_API_KEY` when configured and otherwise falls back to `GEMINI_API_KEY`. It applies answers only to visible controls and reports verified success only after a current, visible positive signal from the platform.

@@ -1,5 +1,5 @@
 [variables]
-NIXPACKS_PYTHON_VERSION = "3.13"
+NIXPACKS_PYTHON_VERSION = "3.12"
 
 [phases.setup]
 nixLibs = [
@@ -33,6 +33,5 @@ nixLibs = [
 [phases.install]
 cmds = [
   "pip install --no-cache-dir -r requirements.txt",
-  "playwright install chrome",
-  "python -m py_compile bot.py",
+  "python -m py_compile bot.py lesson_solver.py",
 ]
