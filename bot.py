@@ -288,13 +288,17 @@ async def _stop_cloud_browser_session(browser):
         return
     client = state.get("client")
     session_id = state.get("session_id")
+    provider = state.get("provider", "hyperbrowser")
     try:
-        if client and session_id:
+        if client and session_id and provider == "browser_use":
+            # Disconnecting CDP does not stop billing; stop the cloud browser explicitly.
+            await asyncio.to_thread(client.browsers.stop, session_id)
+        elif client and session_id:
             await client.sessions.stop(session_id)
     except Exception as exc:
-        logger.warning("Hyperbrowser session stop failed: %s", type(exc).__name__)
+        logger.warning("%s session stop failed: %s", provider, type(exc).__name__)
     finally:
-        if client:
+        if client and provider != "browser_use":
             try:
                 await client.__aexit__(None, None, None)
             except Exception as exc:
@@ -352,7 +356,8 @@ def build_hyperbrowser_session_options(region_override=None):
 
 
 async def start_managed_browser(
-    playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None
+    playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None,
+    provider_override=None,
 ):
     """Use Hyperbrowser Cloud Chrome for production browser sessions.
 
@@ -361,6 +366,71 @@ async def start_managed_browser(
     to the same EthioDeploy network route that previously returned HTML for JS.
     """
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
+    browser_use_key = os.getenv("BROWSER_USE_API_KEY", "").strip()
+    requested_provider = str(
+        provider_override or os.getenv("BROWSER_PROVIDER", "hyperbrowser")
+    ).strip().lower()
+
+    if requested_provider in ("browser_use", "browser-use") or (
+        not cloud_key and browser_use_key
+    ):
+        if not browser_use_key:
+            raise RuntimeError("BROWSER_USE_API_KEY غير موجود لتشغيل Browser Use Cloud.")
+        from browser_use_sdk.v4 import BrowserUse
+
+        client = BrowserUse(api_key=browser_use_key)
+        session = None
+        browser = None
+        try:
+            # Short bounded lifetime limits unexpected billing if the bot is interrupted.
+            session = await asyncio.to_thread(
+                client.browsers.create,
+                timeout=15,
+                proxy_country_code=None,
+                browser_screen_width=int(viewport.get("width", 1365)),
+                browser_screen_height=int(viewport.get("height", 900)),
+            )
+            cdp_url = getattr(session, "cdp_url", None)
+            if not cdp_url:
+                raise RuntimeError(
+                    "Browser Use لم يُرجع cdpUrl؛ تحقق من صلاحية المفتاح وأنه Full Access."
+                )
+            browser = await playwright.chromium.connect_over_cdp(
+                cdp_url, timeout=60000
+            )
+            contexts = browser.contexts
+            context = contexts[0] if contexts else await browser.new_context(
+                viewport=viewport, locale="en-US", accept_downloads=True
+            )
+            context.set_default_timeout(20000)
+            CLOUD_BROWSER_SESSIONS[id(browser)] = {
+                "provider": "browser_use",
+                "client": client,
+                "session_id": session.id,
+                "live_url": getattr(session, "live_url", None),
+            }
+            browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
+            browser_name = f"Browser Use Cloud Chrome {browser.version}"
+            logger.info("Connected to Browser Use Cloud session %s", str(session.id)[:12])
+            return browser, context, browser_name
+        except Exception:
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+            if session is not None:
+                try:
+                    await asyncio.to_thread(client.browsers.stop, session.id)
+                except Exception as stop_error:
+                    logger.error("Browser Use cleanup failed: %s", type(stop_error).__name__)
+            raise
+
+    if requested_provider not in ("hyperbrowser", "hyper-browser"):
+        raise RuntimeError(
+            "BROWSER_PROVIDER يجب أن يكون hyperbrowser أو browser_use."
+        )
+
     if cloud_key:
         from hyperbrowser import AsyncHyperbrowser
 
@@ -419,7 +489,23 @@ async def start_managed_browser(
                 await client.__aexit__(None, None, None)
             except Exception:
                 pass
+            if browser_use_key and provider_override != "hyperbrowser_only":
+                logger.warning(
+                    "Hyperbrowser startup failed; trying independent Browser Use Cloud"
+                )
+                return await start_managed_browser(
+                    playwright, viewport, mobile=mobile,
+                    host_resolver_ip=host_resolver_ip,
+                    provider_override="browser_use",
+                )
             raise
+
+    if browser_use_key:
+        return await start_managed_browser(
+            playwright, viewport, mobile=mobile,
+            host_resolver_ip=host_resolver_ip,
+            provider_override="browser_use",
+        )
 
     if os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1":
         raise RuntimeError(
@@ -3892,7 +3978,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # from the same EthioDeploy container. Only valid JS responses can
             # ever be considered for a future local asset cache; HTML fallbacks
             # are reported and never saved/executed as JavaScript.
-            if browser_name.startswith("Hyperbrowser"):
+            if browser_name.startswith(("Hyperbrowser", "Browser Use")):
                 origin_diagnostic = (
                     "تم استبعاد طلب HTTP المحلي؛ المتصفح يعمل داخل Hyperbrowser، "
                     "ولذلك يجب تقييم تحميل الأصول من استجابات Chrome السحابي نفسها."
@@ -5371,8 +5457,51 @@ async def login_to_qureo(
 
             if (
                 not asset_state.get("assetsReady", True)
+                and browser_name.startswith("Hyperbrowser")
+                and os.getenv("BROWSER_USE_API_KEY", "").strip()
+            ):
+                # Test a genuinely independent cloud-browser provider after
+                # Hyperbrowser's configured regions have failed to serve valid JS.
+                next_browser = next_context = None
+                try:
+                    next_browser, next_context, next_name = await start_managed_browser(
+                        playwright,
+                        viewport={"width": 1365, "height": 900},
+                        mobile=False,
+                        provider_override="browser_use",
+                    )
+                    next_page = await next_context.new_page()
+                    next_diagnostics = attach_page_diagnostics(next_page)
+                    await goto_with_retry(next_page, entry_url, timeout_ms=45000)
+                    next_asset_state = await wait_for_application_assets(
+                        next_page, next_diagnostics, settle_ms=4500
+                    )
+                    await close_managed_browser(browser, context)
+                    browser, context, page = next_browser, next_context, next_page
+                    browser_name, diagnostics = next_name, next_diagnostics
+                    asset_state = next_asset_state
+                    browser_use_note = (
+                        "Browser Use Cloud: تم تحميل ملفات التطبيق."
+                        if asset_state.get("assetsReady")
+                        else "Browser Use Cloud: ما زالت ملفات JavaScript لا تُحمّل بشكل سليم."
+                    )
+                    edge_probe_summary = (edge_probe_summary + "\n" + browser_use_note).strip()
+                    logger.info("%s", browser_use_note)
+                except Exception as browser_use_error:
+                    if next_browser is not None and next_browser is not browser:
+                        await close_managed_browser(next_browser, next_context)
+                    edge_probe_summary = (
+                        edge_probe_summary
+                        + "\nتعذر اختبار Browser Use Cloud: "
+                        + type(browser_use_error).__name__
+                        + ": "
+                        + redact_diagnostic_text(str(browser_use_error))[:220]
+                    )
+
+            if (
+                not asset_state.get("assetsReady", True)
                 and not is_finance
-                and not browser_name.startswith("Hyperbrowser")
+                and not browser_name.startswith(("Hyperbrowser", "Browser Use"))
             ):
                 # If one CloudFront address is serving a stale/error object, test
                 # every DNS-resolved address using the real hostname for TLS SNI.
