@@ -5485,14 +5485,14 @@ async def login_to_qureo(
                         if asset_state.get("assetsReady")
                         else "Browser Use Cloud: ما زالت ملفات JavaScript لا تُحمّل بشكل سليم."
                     )
-                    edge_probe_summary = (edge_probe_summary + "\\n" + browser_use_note).strip()
+                    edge_probe_summary = (edge_probe_summary + "\n" + browser_use_note).strip()
                     logger.info("%s", browser_use_note)
                 except Exception as browser_use_error:
                     if next_browser is not None and next_browser is not browser:
                         await close_managed_browser(next_browser, next_context)
                     edge_probe_summary = (
                         edge_probe_summary
-                        + "\\nتعذر اختبار Browser Use Cloud: "
+                        + "\nتعذر اختبار Browser Use Cloud: "
                         + type(browser_use_error).__name__
                         + ": "
                         + redact_diagnostic_text(str(browser_use_error))[:220]
