@@ -3,7 +3,6 @@ import unittest
 from lesson_solver import (
     LessonSolverError,
     _apply,
-    discover_lessons,
     open_lesson,
     parse_json,
     solve_activity,
@@ -57,7 +56,7 @@ class LessonSolverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(parsed["answers"]), 1)
 
     def test_parse_fenced_json(self):
-        parsed = parse_json('\\x60\\x60\\x60json\\n{"answers":[]}\\n\\x60\\x60\\x60')
+        parsed = parse_json("```json\n{\"answers\":[]}\n```")
         self.assertEqual(parsed, {"answers": []})
 
     async def test_exam_assessment_page_is_blocked(self):
