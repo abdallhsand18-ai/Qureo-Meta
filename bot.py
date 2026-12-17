@@ -333,11 +333,13 @@ async def start_managed_browser(playwright, viewport, mobile=False, host_resolve
                 raise
         except Exception as cloud_error:
             logger.exception(
-                "Hyperbrowser startup failed; falling back to local browser: %s",
+                "Hyperbrowser startup failed: %s",
                 type(cloud_error).__name__,
             )
-            # Do not silently hide a configured-but-broken cloud setup. The
-            # local fallback remains available, but its name makes the route clear.
+            raise RuntimeError(
+                "تعذر تشغيل متصفح Hyperbrowser السحابي. تحقق من HYPERBROWSER_API_KEY "
+                "وحصة الحساب واتصال API؛ لن أرجع إلى Chrome المحلي بصمت."
+            ) from cloud_error
 
     launch_args = {
         "headless": True,
@@ -5139,7 +5141,11 @@ async def login_to_qureo(
                 )
 
             edge_probe_summary = ""
-            if not asset_state.get("assetsReady", True) and not is_finance:
+            if (
+                not asset_state.get("assetsReady", True)
+                and not is_finance
+                and not browser_name.startswith("Hyperbrowser")
+            ):
                 # If one CloudFront address is serving a stale/error object, test
                 # every DNS-resolved address using the real hostname for TLS SNI.
                 edge_result = await asyncio.to_thread(
