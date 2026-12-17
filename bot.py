@@ -360,7 +360,7 @@ async def start_managed_browser(
     playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None,
     provider_override=None,
 ):
-    """Use Hyperbrowser Cloud Chrome for production browser sessions.
+    """Use Browser Use Cloud Chrome first, with Hyperbrowser as an independent fallback.
 
     A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
     This prevents an incorrectly configured deployment from silently reverting
@@ -613,8 +613,15 @@ def redact_diagnostic_text(value: str, limit: int = 2600) -> str:
     ):
         if secret:
             text = text.replace(secret, "[مخفي]")
+    # Cookie headers may contain many semicolon-separated values; redact the
+    # complete header line rather than only its first cookie pair.
     text = re.sub(
-        r"""(?i)(api[_-]?key|authorization|bearer|cookie|set-cookie)(\s*[:=]\s*["']?)([^\s,;]+)""",
+        r"(?im)^(cookie|set-cookie)(\s*[:=]\s*).*$",
+        r"\1\2[مخفي]",
+        text,
+    )
+    text = re.sub(
+        r"""(?i)(api[_-]?key|authorization|bearer)(\s*[:=]\s*["']?)([^\s,;]+)""",
         r"\1\2[مخفي]",
         text,
     )
