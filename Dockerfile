@@ -13,6 +13,6 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN python -m py_compile bot.py
+RUN python -m py_compile bot.py lesson_solver.py
 
 CMD ["python", "bot.py"]
