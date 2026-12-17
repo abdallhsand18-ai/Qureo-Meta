@@ -75,6 +75,7 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
+CLOUD_BROWSER_SESSIONS: Dict[int, Dict[str, Any]] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
@@ -278,75 +279,123 @@ def probe_cloudfront_edges(asset_urls):
     return {"selected_ip": selected, "summary": "\n".join(lines)[:1200]}
 
 
-async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
-    """Start a managed cloud Chrome session when configured; otherwise use local Chrome.
+async def _stop_cloud_browser_session(browser):
+    """Stop a Hyperbrowser session and close its SDK client exactly once."""
+    if browser is None:
+        return
+    state = CLOUD_BROWSER_SESSIONS.pop(id(browser), None)
+    if not state:
+        return
+    client = state.get("client")
+    session_id = state.get("session_id")
+    try:
+        if client and session_id:
+            await client.sessions.stop(session_id)
+    except Exception as exc:
+        logger.warning("Hyperbrowser session stop failed: %s", type(exc).__name__)
+    finally:
+        if client:
+            try:
+                await client.__aexit__(None, None, None)
+            except Exception as exc:
+                logger.warning("Hyperbrowser client close failed: %s", type(exc).__name__)
 
-    Hyperbrowser runs the actual browser outside the EthioDeploy container. This
-    avoids relying on the container's local route to QUREO's CloudFront assets.
+
+async def close_managed_browser(browser, context=None):
+    """Close Playwright context/browser and release any remote cloud session."""
+    if context is not None:
+        try:
+            await context.close()
+        except Exception as exc:
+            logger.debug("Browser context close skipped: %s", type(exc).__name__)
+    if browser is not None:
+        try:
+            await browser.close()
+        except Exception as exc:
+            logger.debug("Browser close skipped: %s", type(exc).__name__)
+        finally:
+            await _stop_cloud_browser_session(browser)
+
+
+def _schedule_cloud_browser_cleanup(browser):
+    try:
+        asyncio.get_running_loop().create_task(_stop_cloud_browser_session(browser))
+    except RuntimeError:
+        logger.warning("No active event loop to clean up disconnected Hyperbrowser session")
+
+
+async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
+    """Use Hyperbrowser Cloud Chrome for production browser sessions.
+
+    A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
+    This prevents an incorrectly configured deployment from silently reverting
+    to the same EthioDeploy network route that previously returned HTML for JS.
     """
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
     if cloud_key:
-        try:
-            from hyperbrowser import AsyncHyperbrowser
+        from hyperbrowser import AsyncHyperbrowser
 
-            client = AsyncHyperbrowser(api_key=cloud_key)
-            session = await client.sessions.create()
-            try:
-                browser = await playwright.chromium.connect_over_cdp(
-                    session.ws_endpoint, timeout=60000
+        client = AsyncHyperbrowser(api_key=cloud_key)
+        await client.__aenter__()
+        cloud_session = None
+        browser = None
+        try:
+            cloud_session = await client.sessions.create()
+            if not getattr(cloud_session, "ws_endpoint", None):
+                raise RuntimeError("Hyperbrowser session response did not include ws_endpoint")
+            browser = await playwright.chromium.connect_over_cdp(
+                cloud_session.ws_endpoint, timeout=60000
+            )
+            contexts = browser.contexts
+            if contexts:
+                context = contexts[0]
+            else:
+                context = await browser.new_context(
+                    viewport=viewport,
+                    locale="en-US",
+                    accept_downloads=True,
                 )
-                contexts = browser.contexts
-                if contexts:
-                    context = contexts[0]
-                else:
-                    context = await browser.new_context(
-                        viewport=viewport,
-                        locale="en-US",
-                        accept_downloads=True,
-                    )
-                # Remember the cloud session for safe cleanup if the websocket
-                # disconnects unexpectedly or the user ends their session.
-                async def stop_cloud_session():
-                    try:
-                        await client.sessions.stop(session.id)
-                    except Exception as stop_error:
-                        logger.warning(
-                            "Hyperbrowser session cleanup failed: %s",
-                            type(stop_error).__name__,
-                        )
-                browser.on(
-                    "disconnected",
-                    lambda: asyncio.create_task(stop_cloud_session()),
-                )
-                context.set_default_timeout(20000)
-                browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
-                logger.info(
-                    "Connected to Hyperbrowser cloud session %s",
-                    str(session.id)[:12],
-                )
-                return browser, context, browser_name
-            except Exception:
+            context.set_default_timeout(20000)
+            CLOUD_BROWSER_SESSIONS[id(browser)] = {
+                "client": client,
+                "session_id": cloud_session.id,
+                "live_url": getattr(cloud_session, "live_url", None),
+            }
+            browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
+            browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
+            logger.info(
+                "Connected to Hyperbrowser cloud session %s",
+                str(cloud_session.id)[:12],
+            )
+            return browser, context, browser_name
+        except Exception:
+            if browser is not None:
                 try:
-                    await client.sessions.stop(session.id)
+                    await browser.close()
                 except Exception:
                     pass
-                raise
-        except Exception as cloud_error:
-            logger.exception(
-                "Hyperbrowser startup failed: %s",
-                type(cloud_error).__name__,
-            )
-            raise RuntimeError(
-                "تعذر تشغيل متصفح Hyperbrowser السحابي. تحقق من HYPERBROWSER_API_KEY "
-                "وحصة الحساب واتصال API؛ لن أرجع إلى Chrome المحلي بصمت."
-            ) from cloud_error
+            if cloud_session is not None:
+                try:
+                    await client.sessions.stop(cloud_session.id)
+                except Exception:
+                    pass
+            try:
+                await client.__aexit__(None, None, None)
+            except Exception:
+                pass
+            raise
+
+    if os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1":
+        raise RuntimeError(
+            "متغير HYPERBROWSER_API_KEY غير موجود. "
+            "أضف المفتاح في Environment Variables أو فعّل HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1 "
+            "للتطوير المحلي فقط."
+        )
 
     launch_args = {
         "headless": True,
         "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
     }
-    # IP pinning is intentionally disabled. CloudFront may use address-specific
-    # routing and pinning can make a valid hostname resolve to a bad edge.
     try:
         browser = await playwright.chromium.launch(channel="chrome", **launch_args)
         browser_name = f"Google Chrome {browser.version} (local fallback)"
@@ -403,9 +452,21 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
 def redact_diagnostic_text(value: str) -> str:
     """Remove tokens and credential-like values before sending diagnostics."""
     text = str(value or "")
-    for secret in (TOKEN,):
+    for secret in (
+        TOKEN,
+        os.getenv("GEMINI_API_KEY", ""),
+        os.getenv("GEMINI_TASKS_API_KEY", ""),
+        os.getenv("GEMINI_IMAGE_API_KEY", ""),
+        os.getenv("HYPERBROWSER_API_KEY", ""),
+    ):
         if secret:
             text = text.replace(secret, "[مخفي]")
+    text = re.sub(
+        r"(?i)(api[_-]?key|authorization|bearer)(\\s*[:=]\\s*[\"']?)([A-Za-z0-9._-]{12,})",
+        r"\\1\\2[مخفي]",
+        text,
+    )
+    text = re.sub(r"wss://[^\\s'\\\"<>]+", "wss://[مخفي]", text, flags=re.I)
     text = re.sub(
         r"(?i)(password|passwd|كلمة\s*المرور|student_id|username|اسم\s*المستخدم)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[مخفي]",
@@ -3742,14 +3803,23 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # from the same EthioDeploy container. Only valid JS responses can
             # ever be considered for a future local asset cache; HTML fallbacks
             # are reported and never saved/executed as JavaScript.
-            origin_diagnostic = await diagnose_origin_from_python(diagnostics.get("script_asset_urls", []))
+            if browser_name.startswith("Hyperbrowser"):
+                origin_diagnostic = (
+                    "تم استبعاد طلب HTTP المحلي؛ المتصفح يعمل داخل Hyperbrowser، "
+                    "ولذلك يجب تقييم تحميل الأصول من استجابات Chrome السحابي نفسها."
+                )
+            else:
+                origin_diagnostic = await diagnose_origin_from_python(
+                    diagnostics.get("script_asset_urls", [])
+                )
+
             text = (
                 f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
                 f"HTTP: {status}\n"
                 f"الرابط النهائي: {safe_page_url(probe_page.url)}\n"
                 f"عنوان الصفحة: {title or 'غير متاح'}\n"
                 f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\n\n"
-                "🧪 مقارنة ملفات JavaScript من نفس الاستضافة:\n"
+                "🧪 تشخيص مسار تحميل ملفات JavaScript:\n"
                 + origin_diagnostic[:1550] + "\n\n"
                 + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
                 + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n\n"
@@ -3775,16 +3845,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 + "\n\nتم إرسال تقرير تشخيص للإدارة. تأكد من تثبيت Google Chrome واعتمادياته في الاستضافة."
             )[:3900]
         finally:
-            if probe_context:
-                try:
-                    await probe_context.close()
-                except Exception:
-                    pass
-            if browser:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
+            await close_managed_browser(browser, probe_context)
             if playwright:
                 try:
                     await playwright.stop()
@@ -4486,7 +4547,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_edit(query, "🧠 Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
         try:
-            result = await solve_activity(page, gemini_text, max_attempts=2)
+            result = await solve_activity(
+                page,
+                lambda prompt, max_tokens: gemini_text(
+                    prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
+                ),
+                max_attempts=2,
+            )
             status = result.get("status", "unknown")
             title = result.get("title") or "الدرس الحالي"
             if status == "verified":
@@ -5155,8 +5222,7 @@ async def login_to_qureo(
                 candidate_ip = edge_result.get("selected_ip")
                 if candidate_ip:
                     try:
-                        await context.close()
-                        await browser.close()
+                        await close_managed_browser(browser, context)
                         await playwright.stop()
                         playwright = await async_playwright().start()
                         browser, context, browser_name = await start_managed_browser(
@@ -5185,12 +5251,11 @@ async def login_to_qureo(
                             f"\nتعذرت إعادة فتح Chrome عبر العنوان المرشح: "
                             f"{type(edge_error).__name__}: {str(edge_error)[:180]}"
                         )
-                        for resource in (context, browser, playwright):
-                            try:
-                                if resource is not None:
-                                    await resource.close() if resource is not playwright else await resource.stop()
-                            except Exception:
-                                pass
+                        await close_managed_browser(browser, context)
+                        try:
+                            await playwright.stop()
+                        except Exception:
+                            pass
                         return {
                             "ok": False,
                             "reason": (
@@ -5211,8 +5276,7 @@ async def login_to_qureo(
                 python_origin_diagnostic = await diagnose_origin_from_python(
                     diagnostics.get("script_asset_urls", []), origin_url=entry_url
                 )
-                await context.close()
-                await browser.close()
+                await close_managed_browser(browser, context)
                 await playwright.stop()
                 return {
                     "ok": False,
@@ -5220,7 +5284,7 @@ async def login_to_qureo(
                         f"تعذر تحميل تطبيق {platform_label} لأن ملفات JavaScript لم تُحمّل بشكل سليم؛ "
                         "ولذلك لم يتم بدء تسجيل الدخول. "
                         + cache_retry_note
-                        + "\n\n🧪 مقارنة User-Agent من نفس الاستضافة:\n"
+                        + "\n\n🧪 مقارنة HTTP من حاوية EthioDeploy (ليست من متصفح Hyperbrowser):\n"
                         + python_origin_diagnostic[:1450]
                         + ("\n\n" + edge_probe_summary if edge_probe_summary else "")
                         + "\n\nتفاصيل المتصفح:\n"
@@ -5243,8 +5307,7 @@ async def login_to_qureo(
                 body_excerpt = (await page.locator("body").inner_text())[:500]
             except Exception:
                 body_excerpt = "لا يوجد نص ظاهر"
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5372,8 +5435,7 @@ async def login_to_qureo(
                 f"النص الظاهر: {visible_text[:300]} | "
                 f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
             )
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5414,8 +5476,7 @@ async def login_to_qureo(
             "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
         ]
         if any(word in body_text for word in failure_words):
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
 
@@ -5428,8 +5489,7 @@ async def login_to_qureo(
         authenticated_content_visible = any(marker in body_text for marker in auth_markers)
         login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
         if login_form_visible or login_route_still_open:
-            await context.close()
-            await browser.close()
+            await close_managed_browser(browser, context)
             await playwright.stop()
             return {
                 "ok": False,
@@ -5459,6 +5519,10 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
+            "cloud_live_url": (
+                CLOUD_BROWSER_SESSIONS.get(id(browser), {}).get("live_url")
+                if browser else None
+            ),
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
@@ -5497,14 +5561,7 @@ async def close_user_session(user_id: int):
     if not session:
         return
 
-    for key in ("context", "browser"):
-        item = session.get(key)
-        if item:
-            try:
-                await item.close()
-            except Exception:
-                pass
-
+    await close_managed_browser(session.get("browser"), session.get("context"))
 
     shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
 
