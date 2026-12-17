@@ -20,6 +20,10 @@ Optional settings:
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
 - `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
 - `HYPERBROWSER_ALLOW_LOCAL_FALLBACK`: Defaults to `0`; set to `1` only for local development without Hyperbrowser.
+- `HYPERBROWSER_REGION`: Browser execution region (default `europe-west`).
+- `HYPERBROWSER_FALLBACK_REGIONS`: Optional comma-separated regions tried only after the first region fails to load platform JavaScript (default `us-east,us-west`). Each extra attempt creates a billable browser session.
+- `HYPERBROWSER_USE_PROXY`: Defaults to `0`; enable only if the Hyperbrowser plan includes managed proxies.
+- `HYPERBROWSER_PROXY_COUNTRY`: Optional ISO country code for the managed proxy, such as `EG`.
 
 See `.env.example` for a template. Never paste API keys into GitHub files or Telegram messages.
 

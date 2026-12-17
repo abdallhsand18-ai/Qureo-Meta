@@ -1,4 +1,8 @@
+import os
 import unittest
+from unittest.mock import patch
+
+from bot import build_hyperbrowser_session_options
 
 from lesson_solver import (
     LessonSolverError,
@@ -48,6 +52,37 @@ class FakePage:
     def locator(self, selector):
         self.selectors.append(selector)
         return FakeLocator(selector, self.calls)
+
+
+class HyperbrowserConfigTests(unittest.TestCase):
+    @patch.dict(os.environ, {
+        "HYPERBROWSER_REGION": "europe-west",
+        "HYPERBROWSER_USE_PROXY": "0",
+    }, clear=False)
+    def test_default_region_without_paid_proxy(self):
+        region, options, use_proxy = build_hyperbrowser_session_options()
+        self.assertEqual(region, "europe-west")
+        self.assertEqual(options, {"region": "europe-west"})
+        self.assertFalse(use_proxy)
+
+    @patch.dict(os.environ, {
+        "HYPERBROWSER_REGION": "us-east",
+        "HYPERBROWSER_USE_PROXY": "1",
+        "HYPERBROWSER_PROXY_COUNTRY": "EG",
+    }, clear=False)
+    def test_optional_proxy_country(self):
+        region, options, use_proxy = build_hyperbrowser_session_options()
+        self.assertEqual(region, "us-east")
+        self.assertEqual(options["proxy_country"], "EG")
+        self.assertTrue(use_proxy)
+
+    @patch.dict(os.environ, {
+        "HYPERBROWSER_REGION": "invalid-region",
+        "HYPERBROWSER_USE_PROXY": "0",
+    }, clear=False)
+    def test_invalid_region_is_rejected(self):
+        with self.assertRaises(ValueError):
+            build_hyperbrowser_session_options()
 
 
 class LessonSolverTests(unittest.IsolatedAsyncioTestCase):

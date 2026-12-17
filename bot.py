@@ -324,7 +324,36 @@ def _schedule_cloud_browser_cleanup(browser):
         logger.warning("No active event loop to clean up disconnected Hyperbrowser session")
 
 
-async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
+def build_hyperbrowser_session_options(region_override=None):
+    """Build validated Hyperbrowser session options from environment settings."""
+    region = str(
+        region_override or os.getenv("HYPERBROWSER_REGION", "europe-west")
+    ).strip().lower()
+    allowed_regions = {
+        "us", "us-central", "us-west", "us-east", "europe-west", "asia-south"
+    }
+    if region not in allowed_regions:
+        raise ValueError(
+            "HYPERBROWSER_REGION غير صالح. القيم المقبولة: "
+            + ", ".join(sorted(allowed_regions))
+        )
+    options = {"region": region}
+    use_proxy = os.getenv("HYPERBROWSER_USE_PROXY", "0").strip().lower() in (
+        "1", "true", "yes"
+    )
+    if use_proxy:
+        options["use_proxy"] = True
+        proxy_country = os.getenv("HYPERBROWSER_PROXY_COUNTRY", "").strip().upper()
+        if proxy_country:
+            if not re.fullmatch(r"[A-Z]{2}", proxy_country):
+                raise ValueError("HYPERBROWSER_PROXY_COUNTRY يجب أن يكون رمز دولة من حرفين.")
+            options["proxy_country"] = proxy_country
+    return region, options, use_proxy
+
+
+async def start_managed_browser(
+    playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None
+):
     """Use Hyperbrowser Cloud Chrome for production browser sessions.
 
     A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
@@ -340,7 +369,12 @@ async def start_managed_browser(playwright, viewport, mobile=False, host_resolve
         cloud_session = None
         browser = None
         try:
-            cloud_session = await client.sessions.create()
+            # Region changes where the remote browser runs. Proxy use is
+            # opt-in because it may be a separately billed plan feature.
+            region, session_options, use_proxy = build_hyperbrowser_session_options(
+                region_override
+            )
+            cloud_session = await client.sessions.create(session_options)
             if not getattr(cloud_session, "ws_endpoint", None):
                 raise RuntimeError("Hyperbrowser session response did not include ws_endpoint")
             browser = await playwright.chromium.connect_over_cdp(
@@ -360,9 +394,11 @@ async def start_managed_browser(playwright, viewport, mobile=False, host_resolve
                 "client": client,
                 "session_id": cloud_session.id,
                 "live_url": getattr(cloud_session, "live_url", None),
+                "region": region,
+                "proxy_enabled": use_proxy,
             }
             browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
-            browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
+            browser_name = f"Hyperbrowser Cloud Chrome {browser.version} ({region})"
             logger.info(
                 "Connected to Hyperbrowser cloud session %s",
                 str(cloud_session.id)[:12],
@@ -5261,6 +5297,78 @@ async def login_to_qureo(
                 )
 
             edge_probe_summary = ""
+            if (
+                not asset_state.get("assetsReady", True)
+                and browser_name.startswith("Hyperbrowser")
+            ):
+                # A cache-bypass reload still uses the same egress route. Try
+                # fresh cloud sessions in explicitly configured regions, one
+                # at a time, and retain the last real Chrome response report.
+                current_region = CLOUD_BROWSER_SESSIONS.get(id(browser), {}).get("region")
+                fallback_regions = [
+                    item.strip().lower()
+                    for item in os.getenv(
+                        "HYPERBROWSER_FALLBACK_REGIONS", "us-east,us-west"
+                    ).split(",")
+                    if item.strip()
+                ]
+                attempted_regions = set()
+                recovery_notes = []
+                last_cloud_diagnostic = await format_page_diagnostics(page, diagnostics)
+                for fallback_region in fallback_regions:
+                    if fallback_region == current_region or fallback_region in attempted_regions:
+                        continue
+                    attempted_regions.add(fallback_region)
+                    next_browser = next_context = None
+                    try:
+                        next_browser, next_context, next_name = await start_managed_browser(
+                            playwright,
+                            viewport={"width": 1365, "height": 900},
+                            mobile=False,
+                            region_override=fallback_region,
+                        )
+                        # Only replace the existing browser after a new remote
+                        # session has been created and connected successfully.
+                        await close_managed_browser(browser, context)
+                        browser, context, browser_name = next_browser, next_context, next_name
+                        page = await context.new_page()
+                        diagnostics = attach_page_diagnostics(page)
+                        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
+                        asset_state = await wait_for_application_assets(
+                            page, diagnostics, settle_ms=4500
+                        )
+                        last_cloud_diagnostic = await format_page_diagnostics(page, diagnostics)
+                        recovery_notes.append(
+                            f"{fallback_region}: "
+                            + ("تم تحميل ملفات التطبيق." if asset_state.get("assetsReady")
+                               else "ما زالت ملفات JavaScript تفشل.")
+                        )
+                        current_region = fallback_region
+                        if asset_state.get("assetsReady", False):
+                            logger.info(
+                                "QUREO assets loaded in Hyperbrowser region %s",
+                                fallback_region,
+                            )
+                            break
+                    except Exception as region_error:
+                        recovery_notes.append(
+                            f"{fallback_region}: {type(region_error).__name__}: "
+                            f"{redact_diagnostic_text(str(region_error))[:180]}"
+                        )
+                        if next_browser is not None and next_browser is not browser:
+                            await close_managed_browser(next_browser, next_context)
+                if recovery_notes:
+                    edge_probe_summary = (
+                        "نتائج إعادة المحاولة عبر مناطق Hyperbrowser:\n"
+                        + "\n".join(recovery_notes)[:850]
+                    )
+                if not asset_state.get("assetsReady", True) and not diagnostics.get("script_body_checks"):
+                    # Preserve the last meaningful evidence if a regional
+                    # session could not be created or did not emit script events.
+                    edge_probe_summary += (
+                        "\nآخر تشخيص فعلي من Chrome:\n" + last_cloud_diagnostic[:900]
+                    )
+
             if (
                 not asset_state.get("assetsReady", True)
                 and not is_finance
