@@ -5323,12 +5323,20 @@ async def login_to_qureo(
                 direct_navigation_checks = await compare_assets_as_direct_navigation(
                     context, diagnostics, limit=3
                 )
-                # Compare Chrome's failed asset loads with an independent
-                # Python stdlib HTTP request from this exact hosting container.
-                # This is diagnostic only: no proxy, header spoofing, or bypass.
-                python_origin_diagnostic = await diagnose_origin_from_python(
-                    diagnostics.get("script_asset_urls", []), origin_url=entry_url
-                )
+                # Hyperbrowser runs outside the EthioDeploy container. Its
+                # Chrome response events are the authoritative evidence for
+                # that session; a Python request from EthioDeploy is a different
+                # network route and must not be presented as the browser result.
+                if browser_name.startswith("Hyperbrowser"):
+                    python_origin_diagnostic = (
+                        "تم تجاوز مقارنة HTTP المحلية: هذه الجلسة تعمل في Hyperbrowser Cloud. "
+                        "الأدلة التالية مأخوذة من استجابات Chrome السحابي نفسه، "
+                        "وليست من شبكة EthioDeploy."
+                    )
+                else:
+                    python_origin_diagnostic = await diagnose_origin_from_python(
+                        diagnostics.get("script_asset_urls", []), origin_url=entry_url
+                    )
                 await close_managed_browser(browser, context)
                 await playwright.stop()
                 return {
@@ -5337,15 +5345,15 @@ async def login_to_qureo(
                         f"تعذر تحميل تطبيق {platform_label} لأن ملفات JavaScript لم تُحمّل بشكل سليم؛ "
                         "ولذلك لم يتم بدء تسجيل الدخول. "
                         + cache_retry_note
-                        + "\n\n🧪 مقارنة HTTP من حاوية EthioDeploy (ليست من متصفح Hyperbrowser):\n"
-                        + python_origin_diagnostic[:1450]
+                        + "\n\n🧪 مصدر التشخيص:\n"
+                        + python_origin_diagnostic[:900]
                         + ("\n\n" + edge_probe_summary if edge_probe_summary else "")
-                        + "\n\nتفاصيل المتصفح:\n"
-                        + browser_diagnostic[:650]
-                        + "\nفحص استجابات Chrome: "
-                        + " | ".join(direct_asset_checks[:2])[:220]
-                        + "\nفتح الملف داخل Chrome: "
-                        + " | ".join(direct_navigation_checks[:1])[:180]
+                        + "\n\nتفاصيل استجابات Chrome الفعلية:\n"
+                        + browser_diagnostic[:1150]
+                        + "\n\nفحص محتوى ملفات JavaScript داخل المتصفح: "
+                        + " | ".join(direct_asset_checks[:3])[:700]
+                        + "\n\nفتح الملف مباشرة داخل نفس Chrome: "
+                        + " | ".join(direct_navigation_checks[:2])[:450]
                     ),
                 }
 
