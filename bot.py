@@ -443,7 +443,7 @@ async def start_managed_browser(
                 )
             raise
 
-    if requested_provider not in ("hyperbrowser", "hyper-browser"):
+    if requested_provider not in ("hyperbrowser", "hyper-browser", "hyperbrowser_only"):
         raise RuntimeError(
             "BROWSER_PROVIDER يجب أن يكون hyperbrowser أو browser_use."
         )
