@@ -20,6 +20,10 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table, TableStyle
 import ipaddress
 import os
+import socket
+import ssl
+import http.client
+import concurrent.futures
 
 # Force direct outbound connections: do not inherit proxy settings from the host.
 for _proxy_key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -158,12 +162,137 @@ def is_private(update: Update) -> bool:
 def safe_page_url(url: str) -> str:
     return re.sub(r"[?#].*$", "?[hidden]", url or "")[:220]
 
-async def start_managed_browser(playwright, viewport, mobile=False):
+def probe_cloudfront_edges(asset_urls):
+    """Try each DNS-resolved CloudFront IP directly, preserving TLS SNI and Host.
+
+    This is a diagnostic/recovery path, not a proxy: requests go directly to
+    the platform's own resolved addresses. Only a real JavaScript response
+    can nominate an address for Chrome's next attempt.
+    """
+    urls = []
+    host = ""
+    for raw_url in (asset_urls or []):
+        try:
+            parsed = urlsplit(str(raw_url))
+            if parsed.scheme != "https" or not parsed.hostname or not parsed.path.startswith("/assets/"):
+                continue
+            if host and parsed.hostname != host:
+                continue
+            host = parsed.hostname
+            target = f"https://{host}{parsed.path}"
+            if parsed.query:
+                target += "?" + parsed.query
+            if target not in urls:
+                urls.append(target)
+        except Exception:
+            continue
+    if not host or not urls:
+        return {"selected_ip": None, "summary": "لم تتوفر روابط أصول QUREO صالحة لاختبار عناوين CloudFront."}
+
+    try:
+        ips = sorted({
+            item[4][0]
+            for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            if item[0] in (socket.AF_INET, socket.AF_INET6)
+        })
+    except Exception as exc:
+        return {"selected_ip": None, "summary": f"تعذر حل DNS للنطاق {host}: {type(exc).__name__}"}
+
+    if not ips:
+        return {"selected_ip": None, "summary": f"DNS لم يرجع عناوين IP للنطاق {host}."}
+
+    def check_ip(ip):
+        details = []
+        for url in urls[:4]:
+            parsed = urlsplit(url)
+            path = parsed.path + (("?" + parsed.query) if parsed.query else "")
+            conn = None
+            try:
+                class PinnedHTTPSConnection(http.client.HTTPSConnection):
+                    def connect(self):
+                        raw = socket.create_connection((ip, self.port), timeout=self.timeout)
+                        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+                conn = PinnedHTTPSConnection(
+                    host, port=443, timeout=8, context=ssl.create_default_context()
+                )
+                conn.request("GET", path, headers={
+                    "Host": host,
+                    "Accept": "*/*",
+                    "Accept-Language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7",
+                    "Cache-Control": "no-cache",
+                    "Pragma": "no-cache",
+                    "Referer": f"https://{host}/login",
+                    "Sec-Fetch-Dest": "script",
+                    "Sec-Fetch-Mode": "cors",
+                    "Sec-Fetch-Site": "same-origin",
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+                })
+                response = conn.getresponse()
+                body = response.read(512 * 1024)
+                mime = response.getheader("Content-Type", "").lower()
+                sample = body[:180].decode("utf-8", errors="replace").lstrip().lower()
+                is_html = "text/html" in mime or sample.startswith(("<!doctype html", "<html", "<head", "<body"))
+                is_js = any(token in mime for token in ("javascript", "ecmascript"))
+                valid = response.status == 200 and is_js and not is_html and bool(body)
+                details.append(valid)
+                verdict = "JS صالح" if valid else (
+                    "HTML بدل JS" if is_html else f"HTTP {response.status} / MIME={mime[:35] or 'غير معروف'}"
+                )
+                detail_text = f"{ip}: {verdict} ({len(body)} bytes)"
+            except Exception as exc:
+                details.append(False)
+                detail_text = f"{ip}: {type(exc).__name__}"
+            finally:
+                if conn:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            yield detail_text, details[-1]
+    def worker(ip):
+        rows = []
+        ok_all = True
+        for detail, valid in check_ip(ip):
+            rows.append(detail)
+            ok_all = ok_all and valid
+        return ip, ok_all, rows
+
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(ips))) as pool:
+        futures = [pool.submit(worker, ip) for ip in ips]
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                results.append(("unknown", False, [f"فشل اختبار عنوان: {type(exc).__name__}"]))
+
+    selected = next((ip for ip, ok, _ in results if ok), None)
+    lines = [f"فحص عناوين CloudFront للنطاق {host}:"]
+    for ip, ok, rows in sorted(results, key=lambda row: row[0]):
+        lines.extend(rows)
+    lines.append(
+        f"العنوان المرشح لإعادة فتح Chrome: {selected}"
+        if selected else
+        "لم يُرجع أي عنوان مختبر ملفات JavaScript سليمة؛ لا يمكن إصلاح استجابة HTML من داخل المتصفح."
+    )
+    return {"selected_ip": selected, "summary": "\n".join(lines)[:1200]}
+
+
+async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
     """Prefer branded stable Google Chrome; fall back to Playwright Chromium."""
     launch_args = {
         "headless": True,
         "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
     }
+    if host_resolver_ip:
+        try:
+            ipaddress.ip_address(host_resolver_ip)
+            launch_args["args"].append(
+                f"--host-resolver-rules=MAP me-portal.qureo.education {host_resolver_ip},EXCLUDE localhost"
+            )
+        except ValueError:
+            logger.warning("Ignoring invalid QUREO edge IP candidate")
     try:
         browser = await playwright.chromium.launch(channel="chrome", **launch_args)
         browser_name = f"Google Chrome {browser.version}"
@@ -4902,6 +5031,12 @@ async def login_to_qureo(
     page = None
     browser_errors = []
 
+    # Financial Culture is a separate SPRIX/SPX learning application;
+    # programming courses use the QUREO learning portal.
+    is_finance = selected_course == "course_finance"
+    platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
+    entry_url = SPX if is_finance else QUREO
+
     try:
         browser, context, browser_name = await start_managed_browser(
             playwright,
@@ -4911,12 +5046,6 @@ async def login_to_qureo(
         page = await context.new_page()
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
-
-        # Financial Culture is a separate SPRIX/SPX learning application;
-        # programming courses use the QUREO learning portal.
-        is_finance = selected_course == "course_finance"
-        platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
-        entry_url = SPX if is_finance else QUREO
         response = await goto_with_retry(page, entry_url, timeout_ms=45000)
         # QUREO is a client-rendered JavaScript application. Wait for the
         # document load event and inspect script resource/MIME failures before
@@ -4954,6 +5083,62 @@ async def login_to_qureo(
                     f"{str(retry_error)[:220]}"
                 )
 
+            edge_probe_summary = ""
+            if not asset_state.get("assetsReady", True) and not is_finance:
+                # If one CloudFront address is serving a stale/error object, test
+                # every DNS-resolved address using the real hostname for TLS SNI.
+                edge_result = await asyncio.to_thread(
+                    probe_cloudfront_edges, diagnostics.get("script_asset_urls", [])
+                )
+                edge_probe_summary = edge_result.get("summary", "")
+                candidate_ip = edge_result.get("selected_ip")
+                if candidate_ip:
+                    try:
+                        await context.close()
+                        await browser.close()
+                        await playwright.stop()
+                        playwright = await async_playwright().start()
+                        browser, context, browser_name = await start_managed_browser(
+                            playwright,
+                            viewport={"width": 1365, "height": 900},
+                            mobile=False,
+                            host_resolver_ip=candidate_ip,
+                        )
+                        page = await context.new_page()
+                        diagnostics = attach_page_diagnostics(page)
+                        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
+                        asset_state = await wait_for_application_assets(
+                            page, diagnostics, settle_ms=4500
+                        )
+                        if asset_state.get("assetsReady", False):
+                            logger.info(
+                                "QUREO assets loaded successfully through validated CloudFront IP %s",
+                                candidate_ip,
+                            )
+                        else:
+                            edge_probe_summary += (
+                                "\nإعادة فتح Chrome على العنوان المرشح لم تنجح؛ "
+                                "تم الاحتفاظ بتشخيص الاستجابات الجديدة."
+                            )
+                    except Exception as edge_error:
+                        edge_probe_summary += (
+                            f"\nتعذرت إعادة فتح Chrome عبر العنوان المرشح: "
+                            f"{type(edge_error).__name__}: {str(edge_error)[:180]}"
+                        )
+                        for resource in (context, browser, playwright):
+                            try:
+                                if resource is not None:
+                                    await resource.close() if resource is not playwright else await resource.stop()
+                            except Exception:
+                                pass
+                        return {
+                            "ok": False,
+                            "reason": (
+                                "فشلت محاولة إعادة فتح QUREO عبر عنوان CloudFront البديل. "
+                                + edge_probe_summary
+                            ),
+                        }
+
             if not asset_state.get("assetsReady", True):
                 browser_diagnostic = await format_page_diagnostics(page, diagnostics)
                 direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
@@ -4977,6 +5162,7 @@ async def login_to_qureo(
                         + cache_retry_note
                         + "\n\n🧪 مقارنة User-Agent من نفس الاستضافة:\n"
                         + python_origin_diagnostic[:1450]
+                        + ("\n\n" + edge_probe_summary if edge_probe_summary else "")
                         + "\n\nتفاصيل المتصفح:\n"
                         + browser_diagnostic[:650]
                         + "\nفحص استجابات Chrome: "
