@@ -378,7 +378,19 @@ async def start_managed_browser(
         not cloud_key and browser_use_key
     ):
         if not browser_use_key:
-            raise RuntimeError("BROWSER_USE_API_KEY غير موجود لتشغيل Browser Use Cloud.")
+            if cloud_key and provider_override not in ("browser_use_only", "browser_use"):
+                logger.warning(
+                    "Browser Use key is not configured; using Hyperbrowser Cloud fallback"
+                )
+                return await start_managed_browser(
+                    playwright, viewport, mobile=mobile,
+                    host_resolver_ip=host_resolver_ip,
+                    region_override=region_override,
+                    provider_override="hyperbrowser_only",
+                )
+            raise RuntimeError(
+                "BROWSER_USE_API_KEY غير موجود، ولا يوجد مزود بديل مُعدّ."
+            )
         from browser_use_sdk.v4 import BrowserUse
 
         client = BrowserUse(api_key=browser_use_key)
