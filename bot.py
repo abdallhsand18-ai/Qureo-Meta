@@ -324,7 +324,9 @@ def _schedule_cloud_browser_cleanup(browser):
         logger.warning("No active event loop to clean up disconnected Hyperbrowser session")
 
 
-async def start_managed_browser(playwright, viewport, mobile=False, host_resolver_ip=None):
+async def start_managed_browser(
+    playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None
+):
     """Use Hyperbrowser Cloud Chrome for production browser sessions.
 
     A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
@@ -340,7 +342,31 @@ async def start_managed_browser(playwright, viewport, mobile=False, host_resolve
         cloud_session = None
         browser = None
         try:
-            cloud_session = await client.sessions.create()
+            # Prefer a predictable browser execution region. Hyperbrowser documents
+            # region as a session-create option; this changes the browser's
+            # execution location, not the platform URL or its response content.
+            region = (
+                str(region_override or os.getenv("HYPERBROWSER_REGION", "europe-west"))
+                .strip().lower()
+            )
+            allowed_regions = {
+                "us", "us-central", "us-west", "us-east", "europe-west", "asia-south"
+            }
+            if region not in allowed_regions:
+                raise RuntimeError(
+                    "HYPERBROWSER_REGION غير صالح. القيم المقبولة: "
+                    + ", ".join(sorted(allowed_regions))
+                )
+            session_options = {"region": region}
+            # Managed proxy is optional and may require a paid Hyperbrowser plan.
+            # Never enable it silently or invent proxy credentials.
+            use_proxy = os.getenv("HYPERBROWSER_USE_PROXY", "0").strip().lower() in ("1", "true", "yes")
+            if use_proxy:
+                session_options["use_proxy"] = True
+                proxy_country = os.getenv("HYPERBROWSER_PROXY_COUNTRY", "").strip().upper()
+                if proxy_country:
+                    session_options["proxy_country"] = proxy_country
+            cloud_session = await client.sessions.create(session_options)
             if not getattr(cloud_session, "ws_endpoint", None):
                 raise RuntimeError("Hyperbrowser session response did not include ws_endpoint")
             browser = await playwright.chromium.connect_over_cdp(
@@ -360,9 +386,11 @@ async def start_managed_browser(playwright, viewport, mobile=False, host_resolve
                 "client": client,
                 "session_id": cloud_session.id,
                 "live_url": getattr(cloud_session, "live_url", None),
+                "region": region,
+                "proxy_enabled": use_proxy,
             }
             browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
-            browser_name = f"Hyperbrowser Cloud Chrome {browser.version}"
+            browser_name = f"Hyperbrowser Cloud Chrome {browser.version} ({region})"
             logger.info(
                 "Connected to Hyperbrowser cloud session %s",
                 str(cloud_session.id)[:12],
