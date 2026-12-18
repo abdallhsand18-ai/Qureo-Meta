@@ -2,7 +2,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from bot import build_hyperbrowser_session_options
+import bot
+import database
 
 from lesson_solver import (
     LessonSolverError,
@@ -54,35 +55,35 @@ class FakePage:
         return FakeLocator(selector, self.calls)
 
 
-class HyperbrowserConfigTests(unittest.TestCase):
-    @patch.dict(os.environ, {
-        "HYPERBROWSER_REGION": "europe-west",
-        "HYPERBROWSER_USE_PROXY": "0",
-    }, clear=False)
-    def test_default_region_without_paid_proxy(self):
-        region, options, use_proxy = build_hyperbrowser_session_options()
-        self.assertEqual(region, "europe-west")
-        self.assertEqual(options, {"region": "europe-west"})
-        self.assertFalse(use_proxy)
-
-    @patch.dict(os.environ, {
-        "HYPERBROWSER_REGION": "us-east",
-        "HYPERBROWSER_USE_PROXY": "1",
-        "HYPERBROWSER_PROXY_COUNTRY": "EG",
-    }, clear=False)
-    def test_optional_proxy_country(self):
-        region, options, use_proxy = build_hyperbrowser_session_options()
-        self.assertEqual(region, "us-east")
-        self.assertEqual(options["proxy_country"], "EG")
-        self.assertTrue(use_proxy)
-
-    @patch.dict(os.environ, {
-        "HYPERBROWSER_REGION": "invalid-region",
-        "HYPERBROWSER_USE_PROXY": "0",
-    }, clear=False)
-    def test_invalid_region_is_rejected(self):
-        with self.assertRaises(ValueError):
-            build_hyperbrowser_session_options()
+class BrowserProfileStorageTests(unittest.TestCase):
+    def test_browser_state_is_encrypted_and_roundtrips(self):
+        user_id = 981234567
+        payload = {
+            "storage_state": {
+                "cookies": [{"name": "session", "value": "private-cookie-value"}],
+                "origins": [],
+            },
+            "session_storage": {"origin": "https://example.test", "values": {"token": "private-token"}},
+        }
+        os.makedirs(os.path.dirname(database.DB_PATH) or ".", exist_ok=True)
+        with patch.object(bot, "TOKEN", "test-bot-token"), patch.dict(
+            os.environ, {"BROWSER_STATE_ENCRYPTION_KEY": ""}
+        ):
+            try:
+                bot._save_browser_profile_sync(user_id, payload)
+                loaded = bot._load_browser_profile_sync(user_id)
+                with bot.db_connect() as connection:
+                    row = connection.execute(
+                        "SELECT encrypted_state FROM browser_profiles WHERE user_id=?",
+                        (user_id,),
+                    ).fetchone()
+                self.assertEqual(loaded, payload)
+                self.assertIsNotNone(row)
+                self.assertNotIn("private-cookie-value", row[0])
+                self.assertNotIn("private-token", row[0])
+            finally:
+                with bot.db_connect() as connection:
+                    connection.execute("DELETE FROM browser_profiles WHERE user_id=?", (user_id,))
 
 
 class LessonSolverTests(unittest.IsolatedAsyncioTestCase):
