@@ -144,6 +144,13 @@ end
 return 1
 """
 
+REDIS_RENEW_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+"""
+
 def vip_whatsapp_url():
     from urllib.parse import quote
     message = "مرحبًا، أريد الاشتراك في Qureo Meta VIP بسعر 150 جنيه. من فضلك أرسل لي تفاصيل الاشتراك وطريقة التفعيل."
@@ -220,10 +227,12 @@ async def renew_redis_active_lock(item):
     while True:
         await asyncio.sleep(30)
         try:
-            active = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
-            if active != item["member"]:
+            renewed = await REDIS_CLIENT.eval(
+                REDIS_RENEW_SCRIPT, 1, REDIS_ACTIVE_KEY,
+                item["member"], str(REDIS_ACTIVE_TTL),
+            )
+            if not renewed:
                 return
-            await REDIS_CLIENT.expire(REDIS_ACTIVE_KEY, REDIS_ACTIVE_TTL)
         except asyncio.CancelledError:
             raise
         except Exception:
