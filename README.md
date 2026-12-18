@@ -17,7 +17,7 @@ Optional settings:
 - `GEMINI_IMAGE_MODEL`: image model (default: `gemini-nano-banana-3`).
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
-- `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
+- `BOT_DB_PATH`: Optional SQLite database path (default: `/data/qureo_meta/qureo_meta.sqlite3`).
 
 See `.env.example` for a template. Never paste API keys into GitHub files or Telegram messages.
 
