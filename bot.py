@@ -2938,12 +2938,13 @@ async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user, chat = update.effective_user, update.effective_chat
     if not user or not chat or chat.type != "private" or int(user.id) == ADMIN_ID:
         return
-    if not await is_channel_subscribed(context.bot, user.id):
-        return
     record_user(user)
     track_user_activity(user)
     message = update.message or update.edited_message
     if not message or context.user_data.get("credential_step"):
+        return
+    # Do not retain message content until the user has passed the channel gate.
+    if not await is_channel_subscribed(context.bot, user.id):
         return
     content = message.text or message.caption or ""
     kind = "text"
@@ -4655,7 +4656,8 @@ async def ask_channel_subscription(message):
         "① اضغط «الانضمام إلى قناة Qureo4».\n"
         "② أكمل الانضمام من Telegram.\n"
         "③ ارجع واضغط «تحقق من اشتراكي وافتح البوت».\n\n"
-        "🛡️ التحقق إلزامي للجميع، بما في ذلك الإدارة. لن تُفتح الخدمات قبل تأكيد العضوية.",
+        "🛡️ التحقق إلزامي للجميع، بما في ذلك الإدارة. لن تُفتح الخدمات قبل تأكيد العضوية.\n\n"
+        "🔐 تنبيه الخصوصية: يتم تسجيل دخولك ووقت نشاطك، وبعد تفعيل العضوية تُحفظ رسائلك وردود البوت لمراجعتها من المسؤول لأغراض الدعم. لا ترسل كلمات مرور أو بيانات حساسة.",
         reply_markup=subscription_keyboard(),
         parse_mode="Markdown",
     )
