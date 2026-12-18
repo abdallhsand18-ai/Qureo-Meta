@@ -65,6 +65,8 @@ from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_lega
 # =========================================================
 
 TOKEN = os.getenv("BOT_TOKEN")
+DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", "/data/qureo_meta"))
+BROWSER_PROFILE_ROOT = os.path.abspath(os.getenv("BROWSER_PROFILE_DIR", os.path.join(DATA_ROOT, "browser_profiles")))
 ADMIN_ID = 8010070815
 ADMIN_LOGS = []
 _ERROR_NOTIFY_LAST = {}
@@ -76,7 +78,6 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
-CLOUD_BROWSER_SESSIONS: Dict[int, Dict[str, Any]] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
@@ -522,135 +523,58 @@ def probe_cloudfront_edges(asset_urls):
     return {"selected_ip": selected, "summary": "\n".join(lines)[:1200]}
 
 
-async def _stop_cloud_browser_session(browser):
-    """Stop a Hyperbrowser session and close its SDK client exactly once."""
-    if browser is None:
-        return
-    state = CLOUD_BROWSER_SESSIONS.pop(id(browser), None)
-    if not state:
-        return
-    client = state.get("client")
-    session_id = state.get("session_id")
-    provider = state.get("provider", "hyperbrowser")
-    try:
-        if client and session_id and provider == "browser_use":
-            # Disconnecting CDP does not stop billing; stop the cloud browser explicitly.
-            await asyncio.to_thread(client.browsers.stop, session_id)
-        elif client and session_id:
-            await client.sessions.stop(session_id)
-    except Exception as exc:
-        logger.warning("%s session stop failed: %s", provider, type(exc).__name__)
-    finally:
-        if client and provider != "browser_use":
-            try:
-                await client.__aexit__(None, None, None)
-            except Exception as exc:
-                logger.warning("Hyperbrowser client close failed: %s", type(exc).__name__)
-
-
 async def close_managed_browser(browser, context=None):
-    """Close Playwright context/browser and release any remote cloud session."""
+    """Close Chromium while preserving the user's persistent browser profile."""
     if context is not None:
         try:
             await context.close()
         except Exception as exc:
-            logger.debug("Browser context close skipped: %s", type(exc).__name__)
-    if browser is not None:
+            logger.debug("Persistent browser context close skipped: %s", type(exc).__name__)
+    elif browser is not None:
         try:
             await browser.close()
         except Exception as exc:
             logger.debug("Browser close skipped: %s", type(exc).__name__)
-        finally:
-            await _stop_cloud_browser_session(browser)
-
-
-def _schedule_cloud_browser_cleanup(browser):
-    try:
-        asyncio.get_running_loop().create_task(_stop_cloud_browser_session(browser))
-    except RuntimeError:
-        logger.warning("No active event loop to clean up disconnected Hyperbrowser session")
-
-
-def build_hyperbrowser_session_options(region_override=None):
-    """Build validated Hyperbrowser session options from environment settings."""
-    region = str(
-        region_override or os.getenv("HYPERBROWSER_REGION", "europe-west")
-    ).strip().lower()
-    allowed_regions = {
-        "us", "us-central", "us-west", "us-east", "europe-west", "asia-south"
-    }
-    if region not in allowed_regions:
-        raise ValueError(
-            "HYPERBROWSER_REGION غير صالح. القيم المقبولة: "
-            + ", ".join(sorted(allowed_regions))
-        )
-    options = {"region": region}
-    use_proxy = os.getenv("HYPERBROWSER_USE_PROXY", "0").strip().lower() in (
-        "1", "true", "yes"
-    )
-    if use_proxy:
-        options["use_proxy"] = True
-        proxy_country = os.getenv("HYPERBROWSER_PROXY_COUNTRY", "").strip().upper()
-        if proxy_country:
-            if not re.fullmatch(r"[A-Z]{2}", proxy_country):
-                raise ValueError("HYPERBROWSER_PROXY_COUNTRY يجب أن يكون رمز دولة من حرفين.")
-            options["proxy_country"] = proxy_country
-    return region, options, use_proxy
 
 
 async def start_managed_browser(
-    playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None,
-    provider_override=None,
+    playwright, viewport, mobile=False, host_resolver_ip=None, profile_key="diagnostics",
 ):
-    """Launch only the local Playwright Chromium browser inside EthioDeploy.
-
-    No cloud-browser SDK, API key, proxy, or paid browser session is used.
-    """
-    browser_args = [
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-    ]
+    """Launch Chromium with a persistent per-user profile (cookies/local storage)."""
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]", "_", str(profile_key or "default"))[:80]
+    if safe_key in ("", ".", ".."):
+        raise ValueError("معرّف ملف تعريف المتصفح غير صالح.")
+    os.makedirs(BROWSER_PROFILE_ROOT, mode=0o700, exist_ok=True)
+    profile_dir = os.path.abspath(os.path.join(BROWSER_PROFILE_ROOT, safe_key))
+    if os.path.commonpath([BROWSER_PROFILE_ROOT, profile_dir]) != BROWSER_PROFILE_ROOT:
+        raise ValueError("مسار ملف تعريف المتصفح خارج مجلد التخزين المسموح.")
+    os.makedirs(profile_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(BROWSER_PROFILE_ROOT, 0o700)
+        os.chmod(profile_dir, 0o700)
+    except OSError:
+        pass
+    args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
     if host_resolver_ip:
-        # Pin only QUREO's hostname to a DNS-tested CloudFront edge.
-        # The original HTTPS hostname is retained for TLS SNI and cookies.
         try:
             validated_ip = str(ipaddress.ip_address(str(host_resolver_ip).strip()))
         except ValueError as exc:
-            raise RuntimeError(
-                "عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة."
-            ) from exc
-        browser_args.append(
-            f"--host-resolver-rules=MAP me-portal.qureo.education {validated_ip},EXCLUDE localhost"
-        )
-        logger.info(
-            "Pinning QUREO hostname to validated CloudFront edge %s",
-            validated_ip,
-        )
-
-    browser = await playwright.chromium.launch(
-        headless=True,
-        args=browser_args,
-    )
-    browser_name = f"Chromium {browser.version} (EthioDeploy local)"
-    try:
-        context_options = {
-            "viewport": viewport,
-            "is_mobile": mobile,
-            "device_scale_factor": 1,
-            "locale": "en-US",
-            "java_script_enabled": True,
-            "accept_downloads": True,
-        }
-        if mobile:
-            context_options["has_touch"] = True
-        context = await browser.new_context(**context_options)
-        context.set_default_timeout(20000)
-        logger.info("Local browser started: %s", browser_name)
-        return browser, context, browser_name
-    except Exception:
-        await browser.close()
-        raise
+            raise RuntimeError("عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة.") from exc
+        args.append(f"--host-resolver-rules=MAP me-portal.qureo.education {validated_ip},EXCLUDE localhost")
+    options = {
+        "user_data_dir": profile_dir, "headless": True, "args": args,
+        "viewport": viewport, "is_mobile": mobile, "device_scale_factor": 1,
+        "locale": "en-US", "java_script_enabled": True, "accept_downloads": True,
+    }
+    if mobile:
+        options["has_touch"] = True
+    context = await playwright.chromium.launch_persistent_context(**options)
+    context.set_default_timeout(20000)
+    browser = context.browser
+    version = browser.version if browser is not None else "Chromium"
+    name = f"Chromium {version} (Persistent Profile)"
+    logger.info("Persistent Chromium profile opened: %s", safe_key)
+    return browser, context, name
 
 
 def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> str:
@@ -684,7 +608,6 @@ def redact_diagnostic_text(value: str) -> str:
         os.getenv("GEMINI_API_KEY", ""),
         os.getenv("GEMINI_TASKS_API_KEY", ""),
         os.getenv("GEMINI_IMAGE_API_KEY", ""),
-        os.getenv("HYPERBROWSER_API_KEY", ""),
     ):
         if secret:
             text = text.replace(secret, "[مخفي]")
@@ -1327,7 +1250,7 @@ async def compare_assets_as_direct_navigation(browser_context, diagnostics, limi
 
 MAX_DOWNLOAD_BYTES = 45 * 1024 * 1024
 MAX_DISCOVERED_FILES = 8
-DOWNLOAD_ROOT = os.getenv("QUREO_DOWNLOAD_DIR", "/tmp/qureo_meta_downloads")
+DOWNLOAD_ROOT = os.path.abspath(os.getenv("QUREO_DOWNLOAD_DIR", os.path.join(DATA_ROOT, "downloads")) )
 
 
 def session_files_keyboard(items):
@@ -1663,7 +1586,7 @@ async def send_session_file(query, user_id, file_index):
             return
 
         # Fetch ordinary attachments inside the same browser page. With
-        # Hyperbrowser, the remote Chrome (not EthioDeploy's local HTTP client)
+        # remote browser, the remote Chrome (not EthioDeploy's local HTTP client)
         # must perform the request so its network route and cookies are reused.
         if page is None or page.is_closed():
             await safe_edit(
@@ -4493,6 +4416,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 playwright,
                 viewport={"width": 1365, "height": 900},
                 mobile=False,
+                profile_key="admin_diagnostic",
             )
             probe_page = await probe_context.new_page()
             diagnostics = attach_page_diagnostics(probe_page)
@@ -4507,15 +4431,9 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
             # from the same EthioDeploy container. Only valid JS responses can
             # ever be considered for a future local asset cache; HTML fallbacks
             # are reported and never saved/executed as JavaScript.
-            if browser_name.startswith(("Hyperbrowser", "Browser Use")):
-                origin_diagnostic = (
-                    "تم استبعاد طلب HTTP المحلي؛ المتصفح يعمل داخل Hyperbrowser، "
-                    "ولذلك يجب تقييم تحميل الأصول من استجابات Chrome السحابي نفسها."
-                )
-            else:
-                origin_diagnostic = await diagnose_origin_from_python(
-                    diagnostics.get("script_asset_urls", [])
-                )
+            origin_diagnostic = await diagnose_origin_from_python(
+                diagnostics.get("script_asset_urls", [])
+            )
 
             text = (
                 f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
@@ -5997,8 +5915,8 @@ async def login_to_qureo(
             playwright,
             viewport={"width": 1365, "height": 900},
             mobile=False,
+            profile_key=f"user_{user_id}",
         )
-        initial_browser_name = browser_name
         page = await context.new_page()
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
@@ -6040,178 +5958,10 @@ async def login_to_qureo(
                 )
 
             edge_probe_summary = ""
-            if (
-                not asset_state.get("assetsReady", True)
-                and browser_name.startswith("Hyperbrowser")
-            ):
-                # A cache-bypass reload still uses the same egress route. Try
-                # fresh cloud sessions in explicitly configured regions, one
-                # at a time, and retain the last real Chrome response report.
-                current_region = CLOUD_BROWSER_SESSIONS.get(id(browser), {}).get("region")
-                fallback_regions = [
-                    item.strip().lower()
-                    for item in os.getenv(
-                        "HYPERBROWSER_FALLBACK_REGIONS", "us-east,us-west"
-                    ).split(",")
-                    if item.strip()
-                ]
-                attempted_regions = set()
-                recovery_notes = []
-                last_cloud_diagnostic = await format_page_diagnostics(page, diagnostics)
-                for fallback_region in fallback_regions:
-                    if fallback_region == current_region or fallback_region in attempted_regions:
-                        continue
-                    attempted_regions.add(fallback_region)
-                    next_browser = next_context = None
-                    try:
-                        next_browser, next_context, next_name = await start_managed_browser(
-                            playwright,
-                            viewport={"width": 1365, "height": 900},
-                            mobile=False,
-                            region_override=fallback_region,
-                        )
-                        # Only replace the existing browser after a new remote
-                        # session has been created and connected successfully.
-                        await close_managed_browser(browser, context)
-                        browser, context, browser_name = next_browser, next_context, next_name
-                        page = await context.new_page()
-                        diagnostics = attach_page_diagnostics(page)
-                        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
-                        asset_state = await wait_for_application_assets(
-                            page, diagnostics, settle_ms=4500
-                        )
-                        last_cloud_diagnostic = await format_page_diagnostics(page, diagnostics)
-                        recovery_notes.append(
-                            f"{fallback_region}: "
-                            + ("تم تحميل ملفات التطبيق." if asset_state.get("assetsReady")
-                               else "ما زالت ملفات JavaScript تفشل.")
-                        )
-                        current_region = fallback_region
-                        if asset_state.get("assetsReady", False):
-                            logger.info(
-                                "QUREO assets loaded in Hyperbrowser region %s",
-                                fallback_region,
-                            )
-                            break
-                    except Exception as region_error:
-                        recovery_notes.append(
-                            f"{fallback_region}: {type(region_error).__name__}: "
-                            f"{redact_diagnostic_text(str(region_error))[:180]}"
-                        )
-                        if next_browser is not None and next_browser is not browser:
-                            await close_managed_browser(next_browser, next_context)
-                if recovery_notes:
-                    edge_probe_summary = (
-                        "نتائج إعادة المحاولة عبر مناطق Hyperbrowser:\n"
-                        + "\n".join(recovery_notes)[:850]
-                    )
-                if not asset_state.get("assetsReady", True) and not diagnostics.get("script_body_checks"):
-                    # Preserve the last meaningful evidence if a regional
-                    # session could not be created or did not emit script events.
-                    edge_probe_summary += (
-                        "\nآخر تشخيص فعلي من Chrome:\n" + last_cloud_diagnostic[:900]
-                    )
-
-            if (
-                not asset_state.get("assetsReady", True)
-                and browser_name.startswith("Hyperbrowser")
-                and os.getenv("BROWSER_USE_API_KEY", "").strip()
-            ):
-                # Test a genuinely independent cloud-browser provider after
-                # Hyperbrowser's configured regions have failed to serve valid JS.
-                next_browser = next_context = None
-                try:
-                    next_browser, next_context, next_name = await start_managed_browser(
-                        playwright,
-                        viewport={"width": 1365, "height": 900},
-                        mobile=False,
-                        provider_override="browser_use",
-                    )
-                    next_page = await next_context.new_page()
-                    next_diagnostics = attach_page_diagnostics(next_page)
-                    await goto_with_retry(next_page, entry_url, timeout_ms=45000)
-                    next_asset_state = await wait_for_application_assets(
-                        next_page, next_diagnostics, settle_ms=4500
-                    )
-                    await close_managed_browser(browser, context)
-                    browser, context, page = next_browser, next_context, next_page
-                    browser_name, diagnostics = next_name, next_diagnostics
-                    asset_state = next_asset_state
-                    browser_use_note = (
-                        "Browser Use Cloud: تم تحميل ملفات التطبيق."
-                        if asset_state.get("assetsReady")
-                        else "Browser Use Cloud: ما زالت ملفات JavaScript لا تُحمّل بشكل سليم."
-                    )
-                    edge_probe_summary = (edge_probe_summary + "\n" + browser_use_note).strip()
-                    logger.info("%s", browser_use_note)
-                except Exception as browser_use_error:
-                    if next_browser is not None and next_browser is not browser:
-                        await close_managed_browser(next_browser, next_context)
-                    edge_probe_summary = (
-                        edge_probe_summary
-                        + "\nتعذر اختبار Browser Use Cloud: "
-                        + type(browser_use_error).__name__
-                        + ": "
-                        + redact_diagnostic_text(str(browser_use_error))[:220]
-                    )
-
-            if (
-                not asset_state.get("assetsReady", True)
-                and initial_browser_name.startswith("Browser Use")
-                and os.getenv("HYPERBROWSER_API_KEY", "").strip()
-            ):
-                next_browser = next_context = None
-                try:
-                    next_browser, next_context, next_name = await start_managed_browser(
-                        playwright,
-                        viewport={"width": 1365, "height": 900},
-                        mobile=False,
-                        provider_override="hyperbrowser_only",
-                    )
-                    next_page = await next_context.new_page()
-                    next_diagnostics = attach_page_diagnostics(next_page)
-                    next_response = await goto_with_retry(
-                        next_page, entry_url, timeout_ms=45000
-                    )
-                    next_asset_state = await wait_for_application_assets(
-                        next_page, next_diagnostics, settle_ms=4500
-                    )
-                    if next_asset_state.get("assetsReady", False):
-                        await close_managed_browser(browser, context)
-                        browser, context, page = next_browser, next_context, next_page
-                        browser_name, diagnostics = next_name, next_diagnostics
-                        response, asset_state = next_response, next_asset_state
-                        edge_probe_summary = (
-                            edge_probe_summary
-                            + "\nنجح مسار Hyperbrowser الاحتياطي في تحميل ملفات التطبيق."
-                        ).strip()
-                        logger.info("Hyperbrowser backup loaded %s application assets", platform_label)
-                    else:
-                        backup_diagnostic = await format_page_diagnostics(
-                            next_page, next_diagnostics
-                        )
-                        edge_probe_summary = (
-                            edge_probe_summary
-                            + "\nفشل مسار Hyperbrowser الاحتياطي أيضًا في تحميل JavaScript."
-                            + "\nتشخيص المتصفح الاحتياطي: "
-                            + backup_diagnostic[:650]
-                        ).strip()
-                        await close_managed_browser(next_browser, next_context)
-                except Exception as hyperbrowser_error:
-                    if next_browser is not None and next_browser is not browser:
-                        await close_managed_browser(next_browser, next_context)
-                    edge_probe_summary = (
-                        edge_probe_summary
-                        + "\nتعذر تشغيل Hyperbrowser الاحتياطي: "
-                        + type(hyperbrowser_error).__name__
-                        + ": "
-                        + redact_diagnostic_text(str(hyperbrowser_error))[:220]
-                    ).strip()
 
             if (
                 not asset_state.get("assetsReady", True)
                 and not is_finance
-                and not browser_name.startswith(("Hyperbrowser", "Browser Use"))
             ):
                 # If one CloudFront address is serving a stale/error object, test
                 # every DNS-resolved address using the real hostname for TLS SNI.
@@ -6230,6 +5980,7 @@ async def login_to_qureo(
                             viewport={"width": 1365, "height": 900},
                             mobile=False,
                             host_resolver_ip=candidate_ip,
+                            profile_key=f"user_{user_id}",
                         )
                         page = await context.new_page()
                         diagnostics = attach_page_diagnostics(page)
@@ -6271,20 +6022,9 @@ async def login_to_qureo(
                 direct_navigation_checks = await compare_assets_as_direct_navigation(
                     context, diagnostics, limit=3
                 )
-                # Hyperbrowser runs outside the EthioDeploy container. Its
-                # Chrome response events are the authoritative evidence for
-                # that session; a Python request from EthioDeploy is a different
-                # network route and must not be presented as the browser result.
-                if browser_name.startswith(("Hyperbrowser", "Browser Use")):
-                    python_origin_diagnostic = (
-                        "تم تجاوز مقارنة HTTP المحلية: هذه الجلسة تعمل في متصفح سحابي. "
-                        "الأدلة التالية مأخوذة من استجابات Chrome السحابي نفسه، "
-                        "وليست من شبكة EthioDeploy."
-                    )
-                else:
-                    python_origin_diagnostic = await diagnose_origin_from_python(
-                        diagnostics.get("script_asset_urls", []), origin_url=entry_url
-                    )
+                python_origin_diagnostic = await diagnose_origin_from_python(
+                    diagnostics.get("script_asset_urls", []), origin_url=entry_url
+                )
                 await close_managed_browser(browser, context)
                 await playwright.stop()
                 return {
@@ -6359,6 +6099,7 @@ async def login_to_qureo(
         username_field = None
         password_field = None
         login_frame = None
+        existing_session_authenticated = False
         field_summary = []
         frame_summary = []
 
@@ -6429,84 +6170,101 @@ async def login_to_qureo(
 
         if username_field is None or password_field is None:
             try:
-                page_title = await page.title()
+                current_path = urlsplit(page.url).path.lower().rstrip("/")
+                visible_text = (await page.locator("body").inner_text())[:3000].lower()
             except Exception:
-                page_title = "غير معروف"
-            try:
-                visible_text = (await page.locator("body").inner_text())[:1200]
-            except Exception:
-                visible_text = "لا يوجد نص قابل للقراءة"
-            browser_diagnostic = await format_page_diagnostics(page, diagnostics)
-            diagnostic = (
-                f"العنوان: {page_title[:120]} | الرابط: {safe_page_url(page.url)} | "
-                f"الحقول: {field_summary[:12] or 'لا توجد حقول ظاهرة'} | "
-                f"الإطارات: {frame_summary[:8] or 'لا توجد إطارات'} | "
-                f"النص الظاهر: {visible_text[:300]} | "
-                f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
+                current_path, visible_text = "", ""
+            auth_markers = (
+                "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
+                "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
+                "الثقافة المالية", "financial literacy", "ログアウト",
             )
-            await close_managed_browser(browser, context)
-            await playwright.stop()
-            return {
-                "ok": False,
-                "reason": (
-                    "لم أجد حقلي اسم المستخدم وكلمة المرور في الصفحة أو إطاراتها بعد انتظار تحميل التطبيق. "
-                    "قد تكون ملفات JavaScript لم تُحمّل أو أن المنصة غيّرت واجهة الدخول. "
-                    "تفاصيل الفحص: " + diagnostic
-                ),
-            }
+            if current_path and not current_path.endswith("/login") and any(
+                marker in visible_text for marker in auth_markers
+            ):
+                existing_session_authenticated = True
+                logger.info("Reused authenticated persistent profile for user %s", user_id)
+            else:
+                try:
+                    page_title = await page.title()
+                except Exception:
+                    page_title = "غير معروف"
+                try:
+                    visible_text = (await page.locator("body").inner_text())[:1200]
+                except Exception:
+                    visible_text = "لا يوجد نص قابل للقراءة"
+                browser_diagnostic = await format_page_diagnostics(page, diagnostics)
+                diagnostic = (
+                    f"العنوان: {page_title[:120]} | الرابط: {safe_page_url(page.url)} | "
+                    f"الحقول: {field_summary[:12] or 'لا توجد حقول ظاهرة'} | "
+                    f"الإطارات: {frame_summary[:8] or 'لا توجد إطارات'} | "
+                    f"النص الظاهر: {visible_text[:300]} | "
+                    f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
+                )
+                await close_managed_browser(browser, context)
+                await playwright.stop()
+                return {
+                    "ok": False,
+                    "reason": (
+                        "لم أجد حقلي اسم المستخدم وكلمة المرور في الصفحة أو إطاراتها بعد انتظار تحميل التطبيق. "
+                        "قد تكون ملفات JavaScript لم تُحمّل أو أن المنصة غيّرت واجهة الدخول. "
+                        "تفاصيل الفحص: " + diagnostic
+                    ),
+                }
+    
+    
+            stage = "إدخال بيانات الدخول وإرسال النموذج"
+            await username_field.fill(username_value)
+            await password_field.fill(password_value)
 
-        stage = "إدخال بيانات الدخول وإرسال النموذج"
-        await username_field.fill(username_value)
-        await password_field.fill(password_value)
+            # Submit through Enter; do not guess a submit selector.
+            await password_field.press("Enter")
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=20000)
+            except PlaywrightTimeoutError:
+                pass
+            await page.wait_for_timeout(5000)
 
-        # Submit through Enter; do not guess a submit selector.
-        await password_field.press("Enter")
-        try:
-            await page.wait_for_load_state("domcontentloaded", timeout=20000)
-        except PlaywrightTimeoutError:
-            pass
-        await page.wait_for_timeout(5000)
+            current_url = page.url.lower()
+            body_text = (await page.locator("body").inner_text())[:5000].lower()
 
-        current_url = page.url.lower()
-        body_text = (await page.locator("body").inner_text())[:5000].lower()
+            # Conservative success detection: URL changed away from login, and
+            # credential form is no longer visible. Never claim success otherwise.
+            login_form_visible = (
+                await username_field.count() > 0
+                and await password_field.count() > 0
+                and await username_field.first.is_visible()
+                and await password_field.first.is_visible()
+            )
 
-        # Conservative success detection: URL changed away from login, and
-        # credential form is no longer visible. Never claim success otherwise.
-        login_form_visible = (
-            await username_field.count() > 0
-            and await password_field.count() > 0
-            and await username_field.first.is_visible()
-            and await password_field.first.is_visible()
-        )
+            failure_words = [
+                "invalid", "incorrect", "wrong password",
+                "ユーザー名またはパスワード", "اسم المستخدم أو كلمة المرور",
+                "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
+            ]
+            if any(word in body_text for word in failure_words):
+                await close_managed_browser(browser, context)
+                await playwright.stop()
+                return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
 
-        failure_words = [
-            "invalid", "incorrect", "wrong password",
-            "ユーザー名またはパスワード", "اسم المستخدم أو كلمة المرور",
-            "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
-        ]
-        if any(word in body_text for word in failure_words):
-            await close_managed_browser(browser, context)
-            await playwright.stop()
-            return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
-
-        current_path = urlsplit(page.url).path.lower().rstrip("/")
-        auth_markers = (
-            "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
-            "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
-            "الثقافة المالية", "financial literacy", "ログアウト",
-        )
-        authenticated_content_visible = any(marker in body_text for marker in auth_markers)
-        login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
-        if login_form_visible or login_route_still_open:
-            await close_managed_browser(browser, context)
-            await playwright.stop()
-            return {
-                "ok": False,
-                "reason": (
-                    f"لم يتم تأكيد تسجيل الدخول إلى {platform_label}. "
-                    "نموذج الدخول ما زال ظاهرًا أو لم تظهر علامة موثوقة على فتح المحتوى بعد إرسال البيانات."
-                ),
-            }
+            current_path = urlsplit(page.url).path.lower().rstrip("/")
+            auth_markers = (
+                "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
+                "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
+                "الثقافة المالية", "financial literacy", "ログアウト",
+            )
+            authenticated_content_visible = any(marker in body_text for marker in auth_markers)
+            login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
+            if login_form_visible or login_route_still_open:
+                await close_managed_browser(browser, context)
+                await playwright.stop()
+                return {
+                    "ok": False,
+                    "reason": (
+                        f"لم يتم تأكيد تسجيل الدخول إلى {platform_label}. "
+                        "نموذج الدخول ما زال ظاهرًا أو لم تظهر علامة موثوقة على فتح المحتوى بعد إرسال البيانات."
+                    ),
+                }
 
         # Financial Culture landing page has two choices in the supplied
         # walkthrough. Click only the exact "ابدأ"/"Start" control, never "لعبة".
@@ -6528,10 +6286,6 @@ async def login_to_qureo(
             "context": context,
             "page": page,
             "browser_name": browser_name,
-            "cloud_live_url": (
-                CLOUD_BROWSER_SESSIONS.get(id(browser), {}).get("live_url")
-                if browser else None
-            ),
         }
         return {"ok": True, "url": page.url, "browser": browser_name}
 
@@ -6607,6 +6361,8 @@ def main():
         raise RuntimeError("BOT_TOKEN غير موجود في متغيرات البيئة.")
 
     prepare_brand_assets()
+    for runtime_dir in (DATA_ROOT, BROWSER_PROFILE_ROOT, DOWNLOAD_ROOT):
+        os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
 
     with db_connect():
         pass
