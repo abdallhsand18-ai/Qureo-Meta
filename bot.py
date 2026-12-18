@@ -1548,7 +1548,7 @@ async def discover_downloadable_files(page):
         let url;
         try { url = new URL(entry.name, document.baseURI); } catch (_) { continue; }
         if (url.protocol !== 'https:' || seen.has(url.href)) continue;
-        if (!/\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(url.pathname)) continue;
+        if (!/\\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(url.pathname)) continue;
         const words = url.pathname.toLowerCase();
         if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
         seen.add(url.href);
