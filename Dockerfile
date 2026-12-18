@@ -2,9 +2,8 @@ FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    QUREO_DATA_DIR=/data/qureo_meta \
-    BROWSER_PROFILE_DIR=/data/qureo_meta/browser_profiles \
-    QUREO_DOWNLOAD_DIR=/data/qureo_meta/downloads
+    QUREO_DATA_DIR=/tmp/qureo_meta \
+    QUREO_DOWNLOAD_DIR=/tmp/qureo_meta/downloads
 
 WORKDIR /app
 
@@ -19,6 +18,6 @@ RUN python -m playwright install --with-deps chromium
 
 COPY . .
 RUN python -m py_compile bot.py lesson_solver.py database.py \
-    && mkdir -p /data/qureo_meta/browser_profiles /data/qureo_meta/downloads
+    && mkdir -p /tmp/qureo_meta/downloads
 
 CMD ["python", "bot.py"]
