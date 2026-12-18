@@ -92,6 +92,8 @@ def vip_whatsapp_url():
 async def enqueue_solve_request(user_id: int):
     item = {"user_id": user_id, "turn": asyncio.Event()}
     async with SOLVE_QUEUE_LOCK:
+        if any(existing["user_id"] == user_id for existing in SOLVE_QUEUE):
+            return None
         SOLVE_QUEUE.append(item)
         if len(SOLVE_QUEUE) == 1:
             item["turn"].set()
@@ -4636,13 +4638,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         queue_item = await enqueue_solve_request(user_id)
-        position = queue_position(queue_item)
-        if position > 1:
-            await safe_edit(query, f"🕓 تم إضافة طلبك إلى طابور حل التدريبات.\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
-        else:
-            await safe_edit(query, "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
+        if queue_item is None:
+            await safe_edit(query, "⏳ لديك بالفعل طلب حل جارٍ أو في الطابور. انتظر حتى تظهر نتيجته.", reply_markup=qassist_keyboard())
+            return
 
         try:
+            position = queue_position(queue_item)
+            if position > 1:
+                await safe_edit(query, f"🕓 تم إضافة طلبك إلى طابور حل التدريبات.\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
+            else:
+                await safe_edit(query, "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
             await queue_item["turn"].wait()
             session = SESSIONS.get(user_id)
             page = session.get("page") if session else None
