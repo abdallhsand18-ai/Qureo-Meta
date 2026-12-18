@@ -20,6 +20,12 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table, TableStyle
 import ipaddress
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Load local environment variables from the project .env file (Termux/local runs).
+# Hosted environment variables continue to work as usual.
+load_dotenv(Path(__file__).resolve().parent / ".env")
 import socket
 import ssl
 import http.client
