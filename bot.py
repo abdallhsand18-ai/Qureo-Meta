@@ -549,9 +549,24 @@ async def start_managed_browser(
             "أو فعّل مزودًا سحابيًا بموافقة صريحة."
         )
 
+    browser_args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    if host_resolver_ip:
+        # Pin only the QUREO portal hostname to a DNS-tested CloudFront edge.
+        # Chrome still navigates to the original HTTPS hostname, preserving SNI,
+        # certificate validation, cookies, and same-origin behavior.
+        try:
+            import ipaddress
+            validated_ip = str(ipaddress.ip_address(str(host_resolver_ip).strip()))
+        except ValueError as exc:
+            raise RuntimeError("عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة.") from exc
+        browser_args.append(
+            f"--host-resolver-rules=MAP me-portal.qureo.education {validated_ip},EXCLUDE localhost"
+        )
+        logger.info("Pinning QUREO hostname to validated CloudFront edge %s", validated_ip)
+
     launch_args = {
         "headless": True,
-        "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        "args": browser_args,
     }
     try:
         browser = await playwright.chromium.launch(channel="chrome", **launch_args)
@@ -5627,6 +5642,7 @@ async def login_to_qureo(
                             playwright,
                             viewport={"width": 1365, "height": 900},
                             mobile=False,
+                            host_resolver_ip=candidate_ip,
                         )
                         page = await context.new_page()
                         diagnostics = attach_page_diagnostics(page)
@@ -5641,8 +5657,8 @@ async def login_to_qureo(
                             )
                         else:
                             edge_probe_summary += (
-                                "\nإعادة فتح Chrome على العنوان المرشح لم تنجح؛ "
-                                "تم الاحتفاظ بتشخيص الاستجابات الجديدة."
+                                "\nتم توجيه Chrome إلى عنوان CloudFront المرشح "
+                                "لكن ملفات التطبيق لم تكتمل؛ لن يبدأ تسجيل الدخول."
                             )
                     except Exception as edge_error:
                         edge_probe_summary += (
