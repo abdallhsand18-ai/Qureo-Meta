@@ -12,10 +12,16 @@ from typing import Any, Iterable, Sequence
 
 logger = logging.getLogger("qureo_meta.database")
 
-DB_PATH = os.getenv(
-    "BOT_DB_PATH",
-    os.path.join(os.getenv("QUREO_DATA_DIR", "/tmp/qureo_meta"), "qureo_meta.sqlite3"),
+_DEFAULT_DATA_DIR = (
+    os.path.join(os.path.expanduser("~"), ".local", "share", "qureo_meta")
+    if os.getenv("PREFIX", "").startswith("/data/data/com.termux/")
+    else "/tmp/qureo_meta"
 )
+_DATA_DIR = os.path.abspath(os.getenv("QUREO_DATA_DIR", _DEFAULT_DATA_DIR))
+DB_PATH = os.path.abspath(os.getenv(
+    "BOT_DB_PATH",
+    os.path.join(_DATA_DIR, "qureo_meta.sqlite3"),
+))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_BACKEND = "postgresql" if DATABASE_URL else "sqlite"
 _SCHEMA_READY = False
@@ -192,6 +198,7 @@ def _open_connection() -> ConnectionAdapter:
         )
         return ConnectionAdapter(raw, "postgresql")
 
+    os.makedirs(os.path.dirname(DB_PATH) or ".", mode=0o700, exist_ok=True)
     raw = sqlite3.connect(DB_PATH, timeout=20)
     raw.execute("PRAGMA journal_mode=WAL")
     raw.execute("PRAGMA foreign_keys=ON")
