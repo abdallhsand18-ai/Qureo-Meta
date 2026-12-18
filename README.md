@@ -8,8 +8,8 @@ Set these in the hosting provider's **Secrets / Environment Variables** section.
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
 - `GEMINI_API_KEY`: General Gemini text key, used for research and the owner assistant.
-- `BROWSER_USE_API_KEY`: Required in production for the primary Browser Use Cloud Chrome browser that opens QUREO and SPX.
-- `HYPERBROWSER_API_KEY`: Optional backup provider. The bot tries it if Browser Use cannot start or cannot load the platform application.
+- `BROWSER_USE_API_KEY`: Optional; ignored unless paid cloud browsing is explicitly enabled.
+- `HYPERBROWSER_API_KEY`: Optional; ignored unless paid cloud browsing is explicitly enabled.
 - `GEMINI_TASKS_API_KEY`: Optional dedicated text key for AI employee tasks. If empty, the bot falls back to `GEMINI_API_KEY`.
 - `GEMINI_IMAGE_API_KEY`: Optional dedicated image-generation key. If empty, the bot falls back to `GEMINI_API_KEY`.
 
@@ -20,9 +20,10 @@ Optional settings:
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
 - `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
-- `BROWSER_PROVIDER`: Defaults to `browser_use`; set to `hyperbrowser` only to make Hyperbrowser the primary provider.
-- `BROWSER_USE_TIMEOUT_MINUTES`: Browser Use session lifetime in minutes (default `45`, allowed `1-240`). Ending a bot session stops the cloud browser and its billing.
-- `HYPERBROWSER_ALLOW_LOCAL_FALLBACK`: Defaults to `0`; set to `1` only for local development without a cloud browser.
+- `BROWSER_PROVIDER`: Defaults to `local` (Playwright Chromium on the host).
+- `ALLOW_PAID_CLOUD_BROWSERS`: Defaults to `0`; cloud browser sessions are forcibly disabled unless explicitly set to `1`.
+- `BROWSER_USE_TIMEOUT_MINUTES`: Cloud session lifetime only, when paid cloud browsing is explicitly enabled.
+- `HYPERBROWSER_ALLOW_LOCAL_FALLBACK`: Defaults to `1`; local Chromium is the no-cloud default.
 - `HYPERBROWSER_REGION`: Browser execution region (default `europe-west`).
 - `HYPERBROWSER_FALLBACK_REGIONS`: Optional comma-separated regions tried only after the first region fails to load platform JavaScript (default `us-east,us-west`). Each extra attempt creates a billable browser session.
 - `HYPERBROWSER_USE_PROXY`: Defaults to `0`; enable only if the Hyperbrowser plan includes managed proxies.
@@ -54,13 +55,13 @@ The channel assistant prepares draft posts and short video content. Publishing r
 
 ## Deployment
 
-The repository is configured to run with:
+The repository is configured to run with local Playwright Chromium by default (no paid cloud browser session):
 
 ```bash
 python bot.py
 ```
 
-The Dockerfile installs the Python dependencies only. QUREO/SPX sessions use Browser Use Cloud Chrome first, with Hyperbrowser as a backup; a local Chrome download is not required. Configure `BOT_TOKEN`, `GEMINI_API_KEY`, and `BROWSER_USE_API_KEY` in the host. Add `HYPERBROWSER_API_KEY` as a backup when available. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
+The Dockerfile installs Python dependencies and Playwright Chromium. QUREO/SPX sessions use local Chromium by default; Browser Use and Hyperbrowser keys are ignored unless `ALLOW_PAID_CLOUD_BROWSERS=1` is explicitly set. Configure `BOT_TOKEN` and `GEMINI_API_KEY` in the host. No cloud browser API key is required in no-cost mode. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
 
 
 ## Lesson and practice solver
