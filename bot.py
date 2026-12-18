@@ -2942,7 +2942,7 @@ async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     record_user(user)
     track_user_activity(user)
-    message = update.effective_message
+    message = update.message or update.edited_message
     if not message or context.user_data.get("credential_step"):
         return
     content = message.text or message.caption or ""
