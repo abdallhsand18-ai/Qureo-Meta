@@ -20,6 +20,7 @@ _SCHEMA_LOCK = threading.Lock()
 
 TABLES = (
     "users",
+    "vip_members",
     "admins",
     "settings",
     "audit_logs",
@@ -50,6 +51,10 @@ SCHEMA = (
         user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
         first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active'
+    )""",
+    """CREATE TABLE IF NOT EXISTS vip_members (
+        user_id BIGINT PRIMARY KEY, granted_by BIGINT NOT NULL,
+        granted_at TEXT NOT NULL
     )""",
     """CREATE TABLE IF NOT EXISTS admins (
         user_id INTEGER PRIMARY KEY, added_by INTEGER NOT NULL, added_at TEXT NOT NULL
