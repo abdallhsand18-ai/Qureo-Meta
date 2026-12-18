@@ -4769,6 +4769,49 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_private(update):
         await safe_edit(query, "🔒 استخدم البوت في محادثة خاصة.")
         return
+
+    if data == "vip_science_cancel":
+        context.user_data.pop("vip_science_mode", None)
+        await safe_edit(
+            query,
+            "👑 رجعت إلى قائمة VIP الرئيسية. اختر الخدمة التي تريدها:",
+            reply_markup=main_menu_keyboard(update.effective_user.id),
+        )
+        return
+
+    if data in ("vip_science_start", "vip_photo_start"):
+        user_id = update.effective_user.id
+        if not is_vip_user(user_id):
+            context.user_data.pop("vip_science_mode", None)
+            await safe_edit(
+                query,
+                "🔒 هذه الخدمة حصرية لأعضاء VIP. يمكنك تفعيل العضوية من القائمة الرئيسية.",
+                reply_markup=main_menu_keyboard(user_id),
+            )
+            return
+        context.user_data["vip_science_mode"] = True
+        if data == "vip_photo_start":
+            await safe_edit(
+                query,
+                "📷 *محلل الصور العلمي — VIP*\n\n"
+                "أرسل صورة واضحة للسؤال أو المسألة، ويمكنك إضافة المادة أو المطلوب في تعليق الصورة. "
+                "سأقرأ السؤال وأشرح خطوات الحل، وسأوضح أي جزء غير مقروء بدل التخمين.\n\n"
+                "يمكنك أيضًا كتابة السؤال نصيًا.",
+                reply_markup=vip_photo_keyboard(),
+                parse_mode="Markdown",
+            )
+        else:
+            await safe_edit(
+                query,
+                "👑 *المساعد العلمي الشامل — VIP*\n\n"
+                "اكتب سؤالك في أي مادة دراسية، وسأحلله وأشرح الحل خطوة بخطوة. "
+                "يمكنك كذلك إرسال صورة للسؤال من الزر بالأسفل.\n\n"
+                "لإنهاء الجلسة اضغط «العودة لقائمة VIP» أو أرسل «إلغاء».",
+                reply_markup=vip_science_keyboard(),
+                parse_mode="Markdown",
+            )
+        return
+
     required_features = feature_for_callback(data)
     disabled_features = [feature for feature in required_features if not feature_enabled(feature)]
     if disabled_features:
@@ -5313,6 +5356,25 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     user_id = update.effective_user.id
     if not await is_channel_subscribed(context.bot, user_id):
         await ask_channel_subscription(message)
+        return
+
+    if context.user_data.get("vip_science_mode"):
+        if not is_vip_user(user_id):
+            context.user_data.pop("vip_science_mode", None)
+            await message.reply_text(
+                "🔒 انتهت صلاحية الوصول إلى خدمة VIP. ارجع إلى القائمة الرئيسية.",
+                reply_markup=main_menu_keyboard(user_id),
+            )
+            return
+        science_text = (message.text or "").strip()
+        if science_text.casefold() in ("إلغاء", "الغاء", "خروج", "إنهاء"):
+            context.user_data.pop("vip_science_mode", None)
+            await message.reply_text(
+                "✅ انتهت جلسة المساعد العلمي.",
+                reply_markup=main_menu_keyboard(user_id),
+            )
+            return
+        await handle_vip_science_text(message, context, user_id, science_text)
         return
 
     if context.user_data.get("admin_support_reply_id") and is_admin(update):
@@ -6417,7 +6479,7 @@ def main():
             return
         for key in ("admin_action", "broadcast_text", "credential_step", "username",
                     "feedback_step", "support_step", "support_category", "admin_support_reply_id",
-                    "owner_assistant", "assistant_history", "employee_task_step",
+                    "owner_assistant", "assistant_history", "vip_science_mode", "employee_task_step",
                     "employee_task_auto", "admin_image_prompt"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text(
@@ -6429,6 +6491,7 @@ def main():
 
     app.add_handler(CommandHandler("cancel", cancel_command))
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.PHOTO, vip_photo_handler))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, credential_handler)
     )
