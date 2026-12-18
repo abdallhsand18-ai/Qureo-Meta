@@ -673,6 +673,7 @@ async def start_managed_browser(
         options["storage_state"] = saved_profile["storage_state"]
 
     browser = await playwright.chromium.launch(headless=True, args=args)
+    context = None
     try:
         context = await browser.new_context(**options)
         if user_id is not None:
@@ -696,6 +697,9 @@ async def start_managed_browser(
         )
         return browser, context, browser_name
     except Exception:
+        if context is not None:
+            BROWSER_CONTEXT_USERS.pop(id(context), None)
+            BROWSER_CONTEXT_PAGES.pop(id(context), None)
         try:
             await browser.close()
         except Exception:
@@ -734,6 +738,7 @@ def redact_diagnostic_text(value: str) -> str:
         os.getenv("GEMINI_API_KEY", ""),
         os.getenv("GEMINI_TASKS_API_KEY", ""),
         os.getenv("GEMINI_IMAGE_API_KEY", ""),
+        os.getenv("BROWSER_STATE_ENCRYPTION_KEY", ""),
     ):
         if secret:
             text = text.replace(secret, "[مخفي]")
@@ -6404,6 +6409,10 @@ async def login_to_qureo(
                 await start_button.first.click(timeout=10000)
                 await page.wait_for_timeout(2000)
 
+        try:
+            await save_browser_profile_state(user_id, context, page)
+        except Exception as profile_error:
+            logger.warning("Initial browser profile save failed for user %s: %s", user_id, type(profile_error).__name__)
         SESSIONS[user_id] = {
             "selected_course": selected_course,
             "platform_label": platform_label,
