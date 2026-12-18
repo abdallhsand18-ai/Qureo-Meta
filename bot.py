@@ -72,7 +72,14 @@ from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_lega
 # =========================================================
 
 TOKEN = os.getenv("BOT_TOKEN")
-DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", "/tmp/qureo_meta"))
+_DEFAULT_DATA_ROOT = (
+    str(Path.home() / ".local" / "share" / "qureo_meta")
+    if os.getenv("PREFIX", "").startswith("/data/data/com.termux/")
+    else "/tmp/qureo_meta"
+)
+DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", _DEFAULT_DATA_ROOT))
+# Route tempfile-based outputs to the writable application data directory (important on Android/Termux).
+tempfile.tempdir = DATA_ROOT
 ADMIN_ID = 8010070815
 ADMIN_LOGS = []
 _ERROR_NOTIFY_LAST = {}
