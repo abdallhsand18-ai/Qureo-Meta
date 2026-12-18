@@ -29,7 +29,7 @@ import concurrent.futures
 # No paid cloud-browser provider or cloud-browser API key is required.
 
 import re
-import sqlite3
+import secrets
 import zipfile
 import shutil
 import tempfile
@@ -55,6 +55,7 @@ from telegram.ext import (
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solve_activity
+from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_legacy_sqlite_to_postgres
 
 
 # =========================================================
@@ -64,7 +65,6 @@ from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solv
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 8010070815
-DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
 ADMIN_LOGS = []
 _ERROR_NOTIFY_LAST = {}
 ERROR_NOTIFY_INTERVAL = 60
@@ -80,9 +80,34 @@ BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
 
-# FIFO queue for lesson solving: one solve operation at a time per deployment.
+# Lesson-solving FIFO queue. Redis coordinates requests across workers;
+# the in-memory queue remains available when Redis is not configured/ready.
 SOLVE_QUEUE = []
 SOLVE_QUEUE_LOCK = asyncio.Lock()
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+REDIS_CLIENT = None
+REDIS_QUEUE_KEY = "qureo_meta:solve_queue:v1"
+REDIS_QUEUE_MAX_AGE = 6 * 60 * 60
+REDIS_ENQUEUE_SCRIPT = """
+local items = redis.call('LRANGE', KEYS[1], 0, -1)
+local user_id = ARGV[1]
+local member = ARGV[2]
+local now = tonumber(ARGV[3])
+local max_age = tonumber(ARGV[4])
+for _, raw in ipairs(items) do
+  local ok, item = pcall(cjson.decode, raw)
+  if ok then
+    local created = tonumber(item.created_at or 0)
+    if created > 0 and now - created > max_age then
+      redis.call('LREM', KEYS[1], 1, raw)
+    elseif tostring(item.user_id) == user_id then
+      return 0
+    end
+  end
+end
+redis.call('RPUSH', KEYS[1], member)
+return 1
+"""
 
 def vip_whatsapp_url():
     from urllib.parse import quote
@@ -90,7 +115,26 @@ def vip_whatsapp_url():
     return "https://wa.me/201152159143?text=" + quote(message)
 
 async def enqueue_solve_request(user_id: int):
-    item = {"user_id": user_id, "turn": asyncio.Event()}
+    if REDIS_CLIENT is not None:
+        token = secrets.token_hex(16)
+        now = int(time.time())
+        member = json.dumps(
+            {"user_id": int(user_id), "token": token, "created_at": now},
+            separators=(",", ":"),
+        )
+        try:
+            accepted = await REDIS_CLIENT.eval(
+                REDIS_ENQUEUE_SCRIPT, 1, REDIS_QUEUE_KEY,
+                str(user_id), member, str(now), str(REDIS_QUEUE_MAX_AGE),
+            )
+        except Exception as exc:
+            logger.exception("Redis solve queue enqueue failed")
+            raise RuntimeError("تعذر الاتصال بطابور Redis حاليًا. حاول مرة أخرى بعد قليل.") from exc
+        if int(accepted) != 1:
+            return None
+        return {"user_id": user_id, "redis": True, "member": member, "turn": None}
+
+    item = {"user_id": user_id, "turn": asyncio.Event(), "redis": False}
     async with SOLVE_QUEUE_LOCK:
         if any(existing["user_id"] == user_id for existing in SOLVE_QUEUE):
             return None
@@ -99,13 +143,39 @@ async def enqueue_solve_request(user_id: int):
             item["turn"].set()
     return item
 
-def queue_position(item):
+async def queue_position(item):
+    if item.get("redis"):
+        members = await REDIS_CLIENT.lrange(REDIS_QUEUE_KEY, 0, -1)
+        try:
+            return members.index(item["member"]) + 1
+        except ValueError:
+            return 0
     try:
         return SOLVE_QUEUE.index(item) + 1
     except ValueError:
         return 0
 
+async def wait_for_solve_turn(item):
+    if item.get("redis"):
+        while True:
+            head = await REDIS_CLIENT.lindex(REDIS_QUEUE_KEY, 0)
+            if head == item["member"]:
+                return
+            if head is None:
+                raise RuntimeError("اختفى طلبك من طابور Redis؛ أعد المحاولة.")
+            await asyncio.sleep(0.8)
+    else:
+        await item["turn"].wait()
+
 async def finish_solve_request(item):
+    if item.get("redis"):
+        try:
+            if REDIS_CLIENT is not None:
+                await REDIS_CLIENT.lrem(REDIS_QUEUE_KEY, 1, item["member"])
+        except Exception:
+            logger.exception("Redis solve queue cleanup failed")
+        return
+
     async with SOLVE_QUEUE_LOCK:
         if item in SOLVE_QUEUE:
             was_first = SOLVE_QUEUE[0] is item
@@ -119,6 +189,37 @@ logging.basicConfig(
 )
 logging.getLogger("telegram").setLevel(logging.WARNING)
 logger = logging.getLogger("qureo_meta")
+
+async def initialize_redis():
+    """Connect to Redis for a shared FIFO solve queue; degrade safely if not ready."""
+    global REDIS_CLIENT
+    if not REDIS_URL:
+        logger.warning("REDIS_URL is not configured; using the local in-memory solve queue.")
+        return
+    client = None
+    try:
+        from redis.asyncio import Redis
+        client = Redis.from_url(
+            REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=5,
+            socket_timeout=5,
+            health_check_interval=30,
+        )
+        await client.ping()
+        REDIS_CLIENT = client
+        logger.info("Redis is connected; shared lesson-solving queue is enabled.")
+    except Exception as exc:
+        REDIS_CLIENT = None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        logger.warning(
+            "Redis is not ready (%s); using the local in-memory solve queue.",
+            type(exc).__name__,
+        )
 
 
 SCHOOL_NAMES = {
@@ -2529,74 +2630,6 @@ def home_keyboard():
     return InlineKeyboardMarkup(rows)
 
 
-@contextmanager
-def db_connect():
-    connection = sqlite3.connect(DB_PATH, timeout=20)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA foreign_keys=ON")
-    connection.execute("""CREATE TABLE IF NOT EXISTS users (
-        user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
-        first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'active'
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS admins (
-        user_id INTEGER PRIMARY KEY, added_by INTEGER NOT NULL, added_at TEXT NOT NULL
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY, value TEXT NOT NULL
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS audit_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
-        actor_id INTEGER, action TEXT NOT NULL, details TEXT NOT NULL
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS research_requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
-        phone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-        created_at TEXT NOT NULL, reviewed_by INTEGER, reviewed_at TEXT
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS admin_errors (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
-        stage TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL,
-        state TEXT NOT NULL DEFAULT 'new'
-    )""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS user_feedback (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,message TEXT NOT NULL,
-        created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new')""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS support_tickets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,username TEXT NOT NULL DEFAULT '',
-        message TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',
-        admin_reply TEXT NOT NULL DEFAULT '',replied_at TEXT NOT NULL DEFAULT '')""")
-    try:
-        connection.execute("ALTER TABLE support_tickets ADD COLUMN category TEXT NOT NULL DEFAULT 'customers'")
-    except sqlite3.OperationalError:
-        pass
-    connection.execute("""CREATE TABLE IF NOT EXISTS ai_employees (
-        employee_key TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL)""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS employee_tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,employee_key TEXT NOT NULL,created_by INTEGER NOT NULL,
-        task TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS roadmap (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,details TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'planned',created_at TEXT NOT NULL)""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS assistant_notes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,user_id INTEGER NOT NULL,
-        question TEXT NOT NULL,answer TEXT NOT NULL)""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS channel_posts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,caption TEXT NOT NULL,
-        video_script TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'draft',
-        created_by INTEGER NOT NULL,created_at TEXT NOT NULL,published_at TEXT)""")
-    connection.commit()
-    try:
-        yield connection
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-
-
 def audit(action: str, details: str = "", actor_id: int | None = None):
     try:
         with db_connect() as connection:
@@ -2753,7 +2786,7 @@ def initialize_staff_db():
     with db_connect() as connection:
         for key, _, _ in AI_EMPLOYEES:
             connection.execute(
-                "INSERT OR IGNORE INTO ai_employees(employee_key,enabled,updated_at) VALUES(?,1,?)",
+                "INSERT INTO ai_employees(employee_key,enabled,updated_at) VALUES(?,1,?) ON CONFLICT(employee_key) DO NOTHING",
                 (key, now),
             )
         if connection.execute("SELECT COUNT(*) FROM roadmap").fetchone()[0] == 0:
@@ -2788,10 +2821,10 @@ def save_channel_draft(kind, caption, script, user_id):
     with db_connect() as con:
         cur = con.execute(
             "INSERT INTO channel_posts(kind,caption,video_script,status,created_by,created_at) "
-            "VALUES(?,?,?,'draft',?,?)",
+            "VALUES(?,?,?,'draft',?,?) RETURNING id",
             (kind, caption[:3500], script[:6000], user_id, now),
         )
-        return cur.lastrowid
+        return cur.fetchone()[0]
 
 
 def channel_draft_text(post_id):
@@ -2989,8 +3022,8 @@ async def assign_employee_task(key, task, user_id, message, context):
     with db_connect() as con:
         cur = con.execute(
             "INSERT INTO employee_tasks(employee_key,created_by,task,status,result,created_at,updated_at) "
-            "VALUES(?,?,?,'running','',?,?)", (key, user_id, task[:1600], now, now))
-        task_id = cur.lastrowid
+            "VALUES(?,?,?,'running','',?,?) RETURNING id", (key, user_id, task[:1600], now, now))
+        task_id = cur.fetchone()[0]
     await message.reply_text(f"⏳ {name} بدأ المهمة #{task_id}.")
     try:
         if key == "qureo":
@@ -3757,7 +3790,12 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         try:
             with db_connect() as connection:
                 db_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-                db_size = os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0
+                db_size = (
+                    connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+                    if DB_BACKEND == "postgresql"
+                    else (os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0)
+                )
+                db_backend_label = "PostgreSQL 16" if DB_BACKEND == "postgresql" else "SQLite"
             uptime = datetime.now(timezone.utc) - BOT_STARTED_AT
             hours, remainder = divmod(int(uptime.total_seconds()), 3600)
             minutes, seconds = divmod(remainder, 60)
@@ -3772,7 +3810,7 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 f"👥 المستخدمون المسجلون: {db_users}\n"
                 f"🧭 جلسات المتصفح: {len(SESSIONS)}\n"
                 f"🖼 الصور الجاهزة: {len(available)}/{len(expected)}\n"
-                f"💾 حجم قاعدة البيانات: {db_size / 1024:.1f} KB\n"
+                f"💾 قاعدة البيانات: {db_backend_label} · {db_size / 1024:.1f} KB\n"
                 f"🛠 الصيانة: {'مفعلة' if get_setting('maintenance', '0') == '1' else 'متوقفة'}"
             )
         except Exception as exc:
@@ -4637,18 +4675,22 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
             return
 
-        queue_item = await enqueue_solve_request(user_id)
+        try:
+            queue_item = await enqueue_solve_request(user_id)
+        except RuntimeError as queue_error:
+            await safe_edit(query, "⚠️ " + str(queue_error), reply_markup=qassist_keyboard())
+            return
         if queue_item is None:
             await safe_edit(query, "⏳ لديك بالفعل طلب حل جارٍ أو في الطابور. انتظر حتى تظهر نتيجته.", reply_markup=qassist_keyboard())
             return
 
         try:
-            position = queue_position(queue_item)
+            position = await queue_position(queue_item)
             if position > 1:
                 await safe_edit(query, f"🕓 تم إضافة طلبك إلى طابور حل التدريبات.\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
             else:
                 await safe_edit(query, "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
-            await queue_item["turn"].wait()
+            await wait_for_solve_turn(queue_item)
             session = SESSIONS.get(user_id)
             page = session.get("page") if session else None
             if page is None or page.is_closed():
@@ -4890,9 +4932,9 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         employee_key="support" if category=="technical" else "customers"
         category_label="الدعم الفني لمشاكل البوت" if category=="technical" else "خدمة العملاء"
         with db_connect() as con:
-            cur=con.execute("INSERT INTO support_tickets(user_id,username,message,created_at,status,category) VALUES(?,?,?,?, 'processing',?)",
+            cur=con.execute("INSERT INTO support_tickets(user_id,username,message,created_at,status,category) VALUES(?,?,?,?, 'processing',?) RETURNING id",
                 (user_id,user.full_name[:150],body,datetime.now(timezone.utc).isoformat(),category))
-            ticket_id=cur.lastrowid
+            ticket_id=cur.fetchone()[0]
         context.user_data.pop("support_step",None)
         context.user_data.pop("support_category",None)
         await message.reply_text(f"⏳ استلمنا طلبك رقم #{ticket_id}. المساعد المختص بيراجع رسالتك دلوقتي...")
@@ -4940,9 +4982,9 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if len(feedback)<3 or len(feedback)>2500:
             await message.reply_text("اكتب رأيًا من 3 إلى 2500 حرف."); return
         with db_connect() as con:
-            cur=con.execute("INSERT INTO user_feedback(user_id,message,created_at,status) VALUES(?,?,?,'new')",
+            cur=con.execute("INSERT INTO user_feedback(user_id,message,created_at,status) VALUES(?,?,?,'new') RETURNING id",
                 (user_id,feedback,datetime.now(timezone.utc).isoformat()))
-            fid=cur.lastrowid
+            fid=cur.fetchone()[0]
         context.user_data.pop("feedback_step",None)
         audit("user_feedback_received",f"feedback_id={fid}",user_id)
         try: await context.bot.send_message(chat_id=ADMIN_ID,text=f"✍️ رأي جديد #{fid}\nالمستخدم: {user_id}\n\n{feedback[:3000]}")
@@ -5059,7 +5101,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 return
             with db_connect() as connection:
                 connection.execute(
-                    "INSERT OR IGNORE INTO admins(user_id, added_by, added_at) VALUES(?, ?, ?)",
+                    "INSERT INTO admins(user_id, added_by, added_at) VALUES(?, ?, ?) ON CONFLICT(user_id) DO NOTHING",
                     (new_id, user_id, datetime.now(timezone.utc).isoformat())
                 )
             audit("add_admin", str(new_id), user_id)
@@ -5092,9 +5134,9 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             return
         with db_connect() as connection:
             cursor = connection.execute(
-                "INSERT INTO research_requests(user_id, phone, status, created_at) VALUES(?, ?, 'pending', ?)",
+                "INSERT INTO research_requests(user_id, phone, status, created_at) VALUES(?, ?, 'pending', ?) RETURNING id",
                 (user_id, cleaned, datetime.now(timezone.utc).isoformat()))
-            request_id = cursor.lastrowid
+            request_id = cursor.fetchone()[0]
         context.user_data.pop("research_step", None)
         await message.reply_text("📨 تم إرسال طلبك للإدارة، وستصلك رسالة عند القبول أو الرفض.")
         await context.bot.send_message(chat_id=ADMIN_ID,
@@ -5871,8 +5913,15 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_shutdown(application: Application):
+    global REDIS_CLIENT
     for user_id in list(SESSIONS.keys()):
         await close_user_session(user_id)
+    if REDIS_CLIENT is not None:
+        try:
+            await REDIS_CLIENT.aclose()
+        except Exception as exc:
+            logger.warning("Redis shutdown skipped: %s", type(exc).__name__)
+        REDIS_CLIENT = None
 
 
 def main():
@@ -5883,9 +5932,14 @@ def main():
 
     with db_connect():
         pass
+    migration_result = migrate_legacy_sqlite_to_postgres()
+    if migration_result.get("status") == "completed":
+        logger.info("Legacy SQLite migration finished: %s", migration_result.get("copied_rows", {}))
+    logger.info("Database backend ready: %s", DB_BACKEND)
     initialize_staff_db()
 
     async def configure_bot_commands(application):
+        await initialize_redis()
         # Telegram shows its native Start button before the first activation.
         # These commands remain available from the bot menu afterward.
         await application.bot.set_my_commands([
