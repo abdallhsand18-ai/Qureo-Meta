@@ -57,6 +57,25 @@ class DatabaseTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(row[0], "storage smoke test")
 
+    def test_vip_membership_persists_and_is_unique(self):
+        with database.db_connect() as connection:
+            statement = (
+                "INSERT INTO vip_members(user_id,granted_by,granted_at) "
+                "VALUES(?,?,?) ON CONFLICT(user_id) DO NOTHING"
+            )
+            first = connection.execute(
+                statement, (777001, 123, "2026-12-18T00:00:00+00:00")
+            )
+            second = connection.execute(
+                statement, (777001, 123, "2026-12-18T00:00:00+00:00")
+            )
+            count = connection.execute(
+                "SELECT COUNT(*) FROM vip_members WHERE user_id=?", (777001,)
+            ).fetchone()[0]
+            self.assertEqual(first.rowcount, 1)
+            self.assertEqual(second.rowcount, 0)
+            self.assertEqual(count, 1)
+
     def test_conflict_do_nothing_is_supported(self):
         with database.db_connect() as connection:
             statement = (
