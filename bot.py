@@ -2962,28 +2962,26 @@ async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def install_outgoing_transcript_hook(bot):
-    if getattr(bot, "_qureo_transcript_hook", False):
+    """Capture text replies at the Bot class boundary, including Message.reply_text calls."""
+    bot_class = type(bot)
+    if getattr(bot_class, "_qureo_transcript_hook", False):
         return
-    original = bot.send_message
-    async def tracked_send_message(*args, **kwargs):
+    original = bot_class.send_message
+
+    async def tracked_send_message(self, *args, **kwargs):
         chat_id = kwargs.get("chat_id", args[0] if args else None)
         content = kwargs.get("text", args[1] if len(args) > 1 else "")
-        result = await original(*args, **kwargs)
+        result = await original(self, *args, **kwargs)
         try:
             uid = int(chat_id)
             if uid != ADMIN_ID and uid in TRANSCRIPT_ENABLED_USERS and content:
-                with db_connect() as connection:
-                    exists = connection.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone()
-                if exists:
-                    save_conversation_message(uid, "bot", content, "text")
+                save_conversation_message(uid, "bot", content, "text")
         except Exception:
             logger.exception("Could not record bot reply transcript")
         return result
-    try:
-        bot.send_message = tracked_send_message
-        bot._qureo_transcript_hook = True
-    except Exception as exc:
-        logger.warning("Outgoing transcript hook unavailable: %s", type(exc).__name__)
+
+    bot_class.send_message = tracked_send_message
+    bot_class._qureo_transcript_hook = True
 
 
 
