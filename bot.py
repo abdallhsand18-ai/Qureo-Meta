@@ -153,10 +153,15 @@ async def enqueue_solve_request(user_id: int, is_vip: bool = False):
         if any(existing["user_id"] == user_id for existing in SOLVE_QUEUE):
             return None
         if is_vip:
-            if LOCAL_ACTIVE_SOLVE_ITEM in SOLVE_QUEUE:
-                insert_at = SOLVE_QUEUE.index(LOCAL_ACTIVE_SOLVE_ITEM) + 1
-            else:
-                insert_at = 0
+            insert_from = (
+                SOLVE_QUEUE.index(LOCAL_ACTIVE_SOLVE_ITEM) + 1
+                if LOCAL_ACTIVE_SOLVE_ITEM in SOLVE_QUEUE else 0
+            )
+            insert_at = next(
+                (index for index in range(insert_from, len(SOLVE_QUEUE))
+                 if not SOLVE_QUEUE[index]["vip"]),
+                len(SOLVE_QUEUE),
+            )
             SOLVE_QUEUE.insert(insert_at, item)
         else:
             SOLVE_QUEUE.append(item)
@@ -5251,17 +5256,18 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             vip_user_id = int(value)
             now = datetime.now(timezone.utc).isoformat()
             with db_connect() as connection:
-                connection.execute(
+                inserted = connection.execute(
                     """INSERT INTO vip_members(user_id, granted_by, granted_at)
                        VALUES(?, ?, ?)
                        ON CONFLICT(user_id) DO NOTHING""",
                     (vip_user_id, user_id, now),
-                )
+                ).rowcount > 0
                 exists = connection.execute(
                     "SELECT 1 FROM vip_members WHERE user_id=?", (vip_user_id,)
                 ).fetchone()
             context.user_data.pop("admin_action", None)
-            audit("vip_granted", f"user_id={vip_user_id}", user_id)
+            if inserted:
+                audit("vip_granted", f"user_id={vip_user_id}", user_id)
             notification = ""
             try:
                 await context.bot.send_message(
@@ -5271,7 +5277,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 notification = "\n📨 تم إرسال إشعار للمستخدم."
             except Exception:
                 notification = "\nℹ️ لم يمكن إرسال إشعار للمستخدم؛ سيظهر VIP عند استخدامه للبوت."
-            status = "مفعل بالفعل" if not exists else "تم تفعيل"
+            status = "تم تفعيل" if inserted else "مفعل بالفعل"
             await message.reply_text(
                 f"👑 {status} VIP للمستخدم {vip_user_id}.{notification}",
                 reply_markup=vip_members_page()[1],
