@@ -55,6 +55,7 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+from cryptography.fernet import Fernet, InvalidToken
 from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solve_activity
 from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_legacy_sqlite_to_postgres
 
@@ -65,8 +66,7 @@ from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_lega
 # =========================================================
 
 TOKEN = os.getenv("BOT_TOKEN")
-DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", "/data/qureo_meta"))
-BROWSER_PROFILE_ROOT = os.path.abspath(os.getenv("BROWSER_PROFILE_DIR", os.path.join(DATA_ROOT, "browser_profiles")))
+DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", "/tmp/qureo_meta"))
 ADMIN_ID = 8010070815
 ADMIN_LOGS = []
 _ERROR_NOTIFY_LAST = {}
@@ -78,6 +78,8 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
+BROWSER_CONTEXT_USERS: Dict[int, int] = {}
+BROWSER_CONTEXT_PAGES: Dict[int, Any] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
@@ -523,14 +525,113 @@ def probe_cloudfront_edges(asset_urls):
     return {"selected_ip": selected, "summary": "\n".join(lines)[:1200]}
 
 
+def _browser_state_cipher():
+    """Encrypt browser authentication state using a stable host secret."""
+    secret = os.getenv("BROWSER_STATE_ENCRYPTION_KEY", "").strip() or (TOKEN or "")
+    if not secret:
+        raise RuntimeError("لا يمكن تشفير جلسة المتصفح قبل ضبط BOT_TOKEN.")
+    key = base64.urlsafe_b64encode(
+        hashlib.sha256(("QureoMeta:browser-state:v1:" + secret).encode("utf-8")).digest()
+    )
+    return Fernet(key)
+
+
+def _load_browser_profile_sync(user_id: int):
+    with db_connect() as connection:
+        row = connection.execute(
+            "SELECT encrypted_state FROM browser_profiles WHERE user_id=?",
+            (int(user_id),),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        raw = _browser_state_cipher().decrypt(str(row[0]).encode("ascii"))
+        value = json.loads(raw.decode("utf-8"))
+        return value if isinstance(value, dict) else None
+    except (InvalidToken, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        logger.warning("Saved browser state could not be decrypted for user %s; a fresh login may be required.", user_id)
+        return None
+
+
+def _save_browser_profile_sync(user_id: int, payload: dict):
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    encrypted = _browser_state_cipher().encrypt(raw).decode("ascii")
+    with db_connect() as connection:
+        connection.execute(
+            """INSERT INTO browser_profiles(user_id, encrypted_state, updated_at)
+               VALUES(?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 encrypted_state=excluded.encrypted_state,
+                 updated_at=excluded.updated_at""",
+            (int(user_id), encrypted, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+async def save_browser_profile_state(user_id: int, context, page=None):
+    """Persist cookies, local storage and IndexedDB encrypted in PostgreSQL."""
+    if context is None:
+        return
+    state = await context.storage_state(indexed_db=True)
+    session_storage = {}
+    if page is not None:
+        try:
+            if not page.is_closed():
+                session_storage = await page.evaluate("""() => {
+                    const values = {};
+                    for (let i = 0; i < sessionStorage.length; i++) {
+                        const key = sessionStorage.key(i);
+                        values[key] = sessionStorage.getItem(key);
+                    }
+                    return {origin: location.origin, values};
+                }""")
+        except Exception:
+            session_storage = {}
+    payload = {
+        "storage_state": state,
+        "session_storage": session_storage if isinstance(session_storage, dict) else {},
+    }
+    await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+
+
+async def browser_profile_autosave(user_id: int, context, page):
+    """Checkpoint the authenticated state periodically in case the worker restarts."""
+    while True:
+        await asyncio.sleep(45)
+        try:
+            if context.is_closed():
+                return
+            await save_browser_profile_state(user_id, context, page)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Browser profile autosave failed for user %s: %s",
+                user_id, type(exc).__name__,
+            )
+
+
 async def close_managed_browser(browser, context=None):
-    """Close Chromium while preserving the user's persistent browser profile."""
+    """Save the user's encrypted browser state, then close Chromium."""
     if context is not None:
+        context_key = id(context)
+        user_id = BROWSER_CONTEXT_USERS.get(context_key)
+        page = BROWSER_CONTEXT_PAGES.get(context_key)
+        if user_id is not None:
+            try:
+                await save_browser_profile_state(user_id, context, page)
+            except Exception as exc:
+                logger.warning(
+                    "Could not save browser profile for user %s: %s",
+                    user_id, type(exc).__name__,
+                )
         try:
             await context.close()
         except Exception as exc:
-            logger.debug("Persistent browser context close skipped: %s", type(exc).__name__)
-    elif browser is not None:
+            logger.debug("Browser context close skipped: %s", type(exc).__name__)
+        finally:
+            BROWSER_CONTEXT_USERS.pop(context_key, None)
+            BROWSER_CONTEXT_PAGES.pop(context_key, None)
+    if browser is not None:
         try:
             await browser.close()
         except Exception as exc:
@@ -540,20 +641,16 @@ async def close_managed_browser(browser, context=None):
 async def start_managed_browser(
     playwright, viewport, mobile=False, host_resolver_ip=None, profile_key="diagnostics",
 ):
-    """Launch Chromium with a persistent per-user profile (cookies/local storage)."""
+    """Launch Chromium and restore the user's encrypted profile from PostgreSQL."""
     safe_key = re.sub(r"[^A-Za-z0-9_.-]", "_", str(profile_key or "default"))[:80]
     if safe_key in ("", ".", ".."):
         raise ValueError("معرّف ملف تعريف المتصفح غير صالح.")
-    os.makedirs(BROWSER_PROFILE_ROOT, mode=0o700, exist_ok=True)
-    profile_dir = os.path.abspath(os.path.join(BROWSER_PROFILE_ROOT, safe_key))
-    if os.path.commonpath([BROWSER_PROFILE_ROOT, profile_dir]) != BROWSER_PROFILE_ROOT:
-        raise ValueError("مسار ملف تعريف المتصفح خارج مجلد التخزين المسموح.")
-    os.makedirs(profile_dir, mode=0o700, exist_ok=True)
-    try:
-        os.chmod(BROWSER_PROFILE_ROOT, 0o700)
-        os.chmod(profile_dir, 0o700)
-    except OSError:
-        pass
+    user_match = re.fullmatch(r"user_(\d+)", safe_key)
+    user_id = int(user_match.group(1)) if user_match else None
+    saved_profile = None
+    if user_id is not None:
+        saved_profile = await asyncio.to_thread(_load_browser_profile_sync, user_id)
+
     args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
     if host_resolver_ip:
         try:
@@ -561,20 +658,49 @@ async def start_managed_browser(
         except ValueError as exc:
             raise RuntimeError("عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة.") from exc
         args.append(f"--host-resolver-rules=MAP me-portal.qureo.education {validated_ip},EXCLUDE localhost")
+
     options = {
-        "user_data_dir": profile_dir, "headless": True, "args": args,
-        "viewport": viewport, "is_mobile": mobile, "device_scale_factor": 1,
-        "locale": "en-US", "java_script_enabled": True, "accept_downloads": True,
+        "viewport": viewport,
+        "is_mobile": mobile,
+        "device_scale_factor": 1,
+        "locale": "en-US",
+        "java_script_enabled": True,
+        "accept_downloads": True,
     }
     if mobile:
         options["has_touch"] = True
-    context = await playwright.chromium.launch_persistent_context(**options)
-    context.set_default_timeout(20000)
-    browser = context.browser
-    version = browser.version if browser is not None else "Chromium"
-    name = f"Chromium {version} (Persistent Profile)"
-    logger.info("Persistent Chromium profile opened: %s", safe_key)
-    return browser, context, name
+    if saved_profile and isinstance(saved_profile.get("storage_state"), dict):
+        options["storage_state"] = saved_profile["storage_state"]
+
+    browser = await playwright.chromium.launch(headless=True, args=args)
+    try:
+        context = await browser.new_context(**options)
+        if user_id is not None:
+            BROWSER_CONTEXT_USERS[id(context)] = user_id
+        session_storage = (saved_profile or {}).get("session_storage") or {}
+        if isinstance(session_storage, dict) and session_storage.get("origin"):
+            session_json = json.dumps(session_storage, ensure_ascii=False, separators=(",", ":"))
+            script = (
+                "(() => { const saved = " + session_json + "; "
+                "if (location.origin === saved.origin) { "
+                "for (const [key, value] of Object.entries(saved.values || {})) { "
+                "try { sessionStorage.setItem(key, String(value)); } catch (_) {} "
+                "} } })();"
+            )
+            await context.add_init_script(script=script)
+        context.set_default_timeout(20000)
+        browser_name = f"Chromium {browser.version} (PostgreSQL saved profile)"
+        logger.info(
+            "Chromium browser started; saved profile %s",
+            "restored" if saved_profile else "not found",
+        )
+        return browser, context, browser_name
+    except Exception:
+        try:
+            await browser.close()
+        except Exception:
+            pass
+        raise
 
 
 def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> str:
@@ -5917,6 +6043,7 @@ async def login_to_qureo(
             profile_key=f"user_{user_id}",
         )
         page = await context.new_page()
+        BROWSER_CONTEXT_PAGES[id(context)] = page
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
         response = await goto_with_retry(page, entry_url, timeout_ms=45000)
@@ -5982,6 +6109,7 @@ async def login_to_qureo(
                             profile_key=f"user_{user_id}",
                         )
                         page = await context.new_page()
+                        BROWSER_CONTEXT_PAGES[id(context)] = page
                         diagnostics = attach_page_diagnostics(page)
                         response = await goto_with_retry(page, entry_url, timeout_ms=45000)
                         asset_state = await wait_for_application_assets(
@@ -6287,6 +6415,9 @@ async def login_to_qureo(
             "page": page,
             "browser_name": browser_name,
         }
+        SESSIONS[user_id]["browser_profile_save_task"] = asyncio.create_task(
+            browser_profile_autosave(user_id, context, page)
+        )
         return {"ok": True, "url": page.url, "browser": browser_name}
 
     except Exception as exc:
@@ -6314,6 +6445,14 @@ async def close_user_session(user_id: int):
     session = SESSIONS.pop(user_id, None)
     if not session:
         return
+
+    save_task = session.get("browser_profile_save_task")
+    if save_task is not None:
+        save_task.cancel()
+        try:
+            await save_task
+        except asyncio.CancelledError:
+            pass
 
     await close_managed_browser(session.get("browser"), session.get("context"))
 
@@ -6361,7 +6500,7 @@ def main():
         raise RuntimeError("BOT_TOKEN غير موجود في متغيرات البيئة.")
 
     prepare_brand_assets()
-    for runtime_dir in (DATA_ROOT, BROWSER_PROFILE_ROOT, DOWNLOAD_ROOT):
+    for runtime_dir in (DATA_ROOT, DOWNLOAD_ROOT):
         os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
 
     with db_connect():
