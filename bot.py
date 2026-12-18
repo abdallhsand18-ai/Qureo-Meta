@@ -80,6 +80,37 @@ BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
 
+# FIFO queue for lesson solving: one solve operation at a time per deployment.
+SOLVE_QUEUE = []
+SOLVE_QUEUE_LOCK = asyncio.Lock()
+
+def vip_whatsapp_url():
+    from urllib.parse import quote
+    message = "مرحبًا، أريد الاشتراك في Qureo Meta VIP بسعر 150 جنيه. من فضلك أرسل لي تفاصيل الاشتراك وطريقة التفعيل."
+    return "https://wa.me/201152159143?text=" + quote(message)
+
+async def enqueue_solve_request(user_id: int):
+    item = {"user_id": user_id, "turn": asyncio.Event()}
+    async with SOLVE_QUEUE_LOCK:
+        SOLVE_QUEUE.append(item)
+        if len(SOLVE_QUEUE) == 1:
+            item["turn"].set()
+    return item
+
+def queue_position(item):
+    try:
+        return SOLVE_QUEUE.index(item) + 1
+    except ValueError:
+        return 0
+
+async def finish_solve_request(item):
+    async with SOLVE_QUEUE_LOCK:
+        if item in SOLVE_QUEUE:
+            was_first = SOLVE_QUEUE[0] is item
+            SOLVE_QUEUE.remove(item)
+            if was_first and SOLVE_QUEUE:
+                SOLVE_QUEUE[0]["turn"].set()
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
@@ -2475,6 +2506,7 @@ def main_menu_keyboard():
             InlineKeyboardButton("💡 الدليل الذكي", callback_data="help_info"),
             InlineKeyboardButton("🛡️ عضويتي", callback_data="subscription_status"),
         ],
+        [InlineKeyboardButton("⭐ اشترك VIP — 150 جنيه", url=vip_whatsapp_url())],
         [InlineKeyboardButton("🛠️ الدعم الفني لمشاكل البوت", callback_data="support_technical_start")],
         [InlineKeyboardButton("💬 خدمة العملاء والاستفسارات", callback_data="support_customer_start")],
         [InlineKeyboardButton("✍️ اكتب لنا رأيك في البوت", callback_data="feedback_start")],
@@ -4596,49 +4628,67 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "qassist_solve":
-        session = SESSIONS.get(update.effective_user.id)
+        user_id = update.effective_user.id
+        session = SESSIONS.get(user_id)
         page = session.get("page") if session else None
         if page is None or page.is_closed():
             await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
             return
-        await safe_edit(query, "🧠 Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
+
+        queue_item = await enqueue_solve_request(user_id)
+        position = queue_position(queue_item)
+        if position > 1:
+            await safe_edit(query, f"🕓 تم إضافة طلبك إلى طابور حل التدريبات.\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
+        else:
+            await safe_edit(query, "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
+
         try:
-            result = await solve_activity(
-                page,
-                lambda prompt, max_tokens: gemini_text(
-                    prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
-                ),
-                max_attempts=2,
-            )
-            status = result.get("status", "unknown")
-            title = result.get("title") or "الدرس الحالي"
-            if status == "verified":
-                text = (
-                    f"✅ تم التحقق من النشاط داخل المنصة\n\n"
-                    f"📘 الدرس: {title}\n"
-                    f"🧩 الأسئلة المكتشفة: {result.get('questions', 0)}\n"
-                    f"✍️ الإجابات التي عالجها البوت: {result.get('applied', 0)}\n"
-                    f"🔁 المحاولة: {result.get('attempt', 1)}\n"
-                    f"📩 تأكيد المنصة: {result.get('feedback') or result.get('message', '')}\n\n"
-                    "ملاحظة: تم التحقق من النشاط الحالي فقط، وليس من اكتمال الفصل كله."
+            await queue_item["turn"].wait()
+            session = SESSIONS.get(user_id)
+            page = session.get("page") if session else None
+            if page is None or page.is_closed():
+                await safe_edit(query, "⚠️ انتهت جلسة المتصفح قبل وصول دورك. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard())
+                return
+            await safe_edit(query, "🧠 جاء دورك! Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
+            try:
+                result = await solve_activity(
+                    page,
+                    lambda prompt, max_tokens: gemini_text(
+                        prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
+                    ),
+                    max_attempts=2,
                 )
-            else:
-                text = (
-                    f"⚠️ لم يتم تأكيد حل النشاط\n\n"
-                    f"📘 الدرس: {title}\n"
-                    f"📌 الحالة: {status}\n"
-                    f"التفاصيل: {result.get('message', 'لا توجد رسالة إضافية.')}"
-                )
-                if result.get("feedback"):
-                    text += f"\nرد المنصة: {result['feedback']}"
-            await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
-        except LessonSolverError as exc:
-            await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
-        except Exception as exc:
-            await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
-                state="تعذر تحليل التدريب أو التحقق من استجابة المنصة")
-            await safe_edit(query, "⚠️ تعذر تشغيل محرك الحل. تم إرسال تقرير فني للإدارة. راجع اتصال Gemini والصفحة الحالية.",
-                reply_markup=qassist_keyboard())
+                status = result.get("status", "unknown")
+                title = result.get("title") or "الدرس الحالي"
+                if status == "verified":
+                    text = (
+                        f"✅ تم التحقق من النشاط داخل المنصة\n\n"
+                        f"📘 الدرس: {title}\n"
+                        f"🧩 الأسئلة المكتشفة: {result.get('questions', 0)}\n"
+                        f"✍️ الإجابات التي عالجها البوت: {result.get('applied', 0)}\n"
+                        f"🔁 المحاولة: {result.get('attempt', 1)}\n"
+                        f"📩 تأكيد المنصة: {result.get('feedback') or result.get('message', '')}\n\n"
+                        "ملاحظة: تم التحقق من النشاط الحالي فقط، وليس من اكتمال الفصل كله."
+                    )
+                else:
+                    text = (
+                        f"⚠️ لم يتم تأكيد حل النشاط\n\n"
+                        f"📘 الدرس: {title}\n"
+                        f"📌 الحالة: {status}\n"
+                        f"التفاصيل: {result.get('message', 'لا توجد رسالة إضافية.')}"
+                    )
+                    if result.get("feedback"):
+                        text += f"\nرد المنصة: {result['feedback']}"
+                await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
+            except LessonSolverError as exc:
+                await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
+            except Exception as exc:
+                await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
+                    state="تعذر تحليل التدريب أو التحقق من استجابة المنصة")
+                await safe_edit(query, "⚠️ تعذر تشغيل محرك الحل. تم إرسال تقرير فني للإدارة. راجع اتصال Gemini والصفحة الحالية.",
+                    reply_markup=qassist_keyboard())
+        finally:
+            await finish_solve_request(queue_item)
         return
 
     if data == "qassist_progress":
