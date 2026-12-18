@@ -6520,6 +6520,8 @@ def main():
     if migration_result.get("status") == "completed":
         logger.info("Legacy SQLite migration finished: %s", migration_result.get("copied_rows", {}))
     logger.info("Database backend ready: %s", DB_BACKEND)
+    if DB_BACKEND != "postgresql":
+        logger.warning("Browser session state is stored in local SQLite; on EthioDeploy it will not survive container replacement. Configure DATABASE_URL to use PostgreSQL.")
     initialize_staff_db()
 
     async def configure_bot_commands(application):
