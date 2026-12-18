@@ -2938,6 +2938,8 @@ async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user, chat = update.effective_user, update.effective_chat
     if not user or not chat or chat.type != "private" or int(user.id) == ADMIN_ID:
         return
+    if not await is_channel_subscribed(context.bot, user.id):
+        return
     record_user(user)
     track_user_activity(user)
     message = update.effective_message
@@ -2975,8 +2977,11 @@ def install_outgoing_transcript_hook(bot):
         except Exception:
             logger.exception("Could not record bot reply transcript")
         return result
-    bot.send_message = tracked_send_message
-    bot._qureo_transcript_hook = True
+    try:
+        bot.send_message = tracked_send_message
+        bot._qureo_transcript_hook = True
+    except Exception as exc:
+        logger.warning("Outgoing transcript hook unavailable: %s", type(exc).__name__)
 
 
 
