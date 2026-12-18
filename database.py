@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
@@ -14,6 +15,8 @@ logger = logging.getLogger("qureo_meta.database")
 DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_BACKEND = "postgresql" if DATABASE_URL else "sqlite"
+_SCHEMA_READY = False
+_SCHEMA_LOCK = threading.Lock()
 
 TABLES = (
     "users",
@@ -197,9 +200,15 @@ def _ensure_schema(connection: ConnectionAdapter):
 
 @contextmanager
 def db_connect():
+    global _SCHEMA_READY
     connection = _open_connection()
     try:
-        _ensure_schema(connection)
+        if not _SCHEMA_READY:
+            with _SCHEMA_LOCK:
+                if not _SCHEMA_READY:
+                    _ensure_schema(connection)
+                    connection.commit()
+                    _SCHEMA_READY = True
         yield connection
         connection.commit()
     except Exception:
