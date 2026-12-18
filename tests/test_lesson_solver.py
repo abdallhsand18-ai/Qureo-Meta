@@ -66,6 +66,9 @@ class BrowserProfileStorageTests(unittest.TestCase):
             "session_storage": {"origin": "https://example.test", "values": {"token": "private-token"}},
         }
         os.makedirs(os.path.dirname(database.DB_PATH) or ".", exist_ok=True)
+        # test_database removes its temporary SQLite file in tearDownClass;
+        # force schema creation again before exercising browser profile storage.
+        database._SCHEMA_READY = False
         with patch.object(bot, "TOKEN", "test-bot-token"), patch.dict(
             os.environ, {"BROWSER_STATE_ENCRYPTION_KEY": ""}
         ):
