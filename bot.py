@@ -90,7 +90,36 @@ REDIS_QUEUE_KEY = "qureo_meta:solve_queue:v2"
 REDIS_SEQUENCE_KEY = "qureo_meta:solve_queue:sequence:v2"
 REDIS_ACTIVE_KEY = "qureo_meta:solve_queue:active:v2"
 REDIS_QUEUE_MAX_AGE = 6 * 60 * 60
-REDIS_ACTIVE_TTL = 60 * 60
+REDIS_ACTIVE_TTL = 180
+
+REDIS_CLAIM_SCRIPT = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return nil
+end
+while true do
+  local first = redis.call('ZRANGE', KEYS[1], 0, 0)
+  if #first == 0 then
+    return nil
+  end
+  local member = first[1]
+  local ok, item = pcall(cjson.decode, member)
+  if not ok or not item.created_at or tonumber(ARGV[1]) - tonumber(item.created_at) > tonumber(ARGV[2]) then
+    redis.call('ZREM', KEYS[1], member)
+    if ok and item.user_id then
+      local pending_key = 'qureo_meta:solve_queue:pending:' .. tostring(item.user_id)
+      if redis.call('GET', pending_key) == member then
+        redis.call('DEL', pending_key)
+      end
+    end
+  else
+    redis.call('SET', KEYS[2], member, 'EX', tonumber(ARGV[3]), 'NX')
+    if redis.call('GET', KEYS[2]) == member then
+      return member
+    end
+    return nil
+  end
+end
+"""
 
 REDIS_ENQUEUE_SCRIPT = """
 if redis.call('EXISTS', KEYS[2]) == 1 then
@@ -124,7 +153,7 @@ async def enqueue_solve_request(user_id: int, is_vip: bool = False):
     if REDIS_CLIENT is not None:
         token = secrets.token_hex(16)
         member = json.dumps(
-            {"user_id": int(user_id), "token": token, "vip": bool(is_vip)},
+            {"user_id": int(user_id), "token": token, "vip": bool(is_vip), "created_at": int(time.time())},
             separators=(",", ":"),
         )
         pending_key = f"qureo_meta:solve_queue:pending:{int(user_id)}"
@@ -205,21 +234,16 @@ async def wait_for_solve_turn(item):
     if item.get("redis"):
         while True:
             try:
-                active = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
-                if active == item["member"]:
+                claimed = await REDIS_CLIENT.eval(
+                    REDIS_CLAIM_SCRIPT, 2, REDIS_QUEUE_KEY, REDIS_ACTIVE_KEY,
+                    str(int(time.time())), str(REDIS_QUEUE_MAX_AGE),
+                    str(REDIS_ACTIVE_TTL),
+                )
+                if claimed == item["member"]:
+                    item["heartbeat"] = asyncio.create_task(
+                        renew_redis_active_lock(item)
+                    )
                     return
-                if active is None:
-                    head = await REDIS_CLIENT.zrange(REDIS_QUEUE_KEY, 0, 0)
-                    if head and head[0] == item["member"]:
-                        acquired = await REDIS_CLIENT.set(
-                            REDIS_ACTIVE_KEY, item["member"],
-                            nx=True, ex=REDIS_ACTIVE_TTL,
-                        )
-                        if acquired:
-                            item["heartbeat"] = asyncio.create_task(
-                                renew_redis_active_lock(item)
-                            )
-                            return
             except Exception as exc:
                 logger.exception("Redis VIP queue wait failed")
                 raise RuntimeError("انقطع اتصال طابور Redis. أعد المحاولة بعد استعادة الاتصال.") from exc
@@ -5262,9 +5286,6 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                        ON CONFLICT(user_id) DO NOTHING""",
                     (vip_user_id, user_id, now),
                 ).rowcount > 0
-                exists = connection.execute(
-                    "SELECT 1 FROM vip_members WHERE user_id=?", (vip_user_id,)
-                ).fetchone()
             context.user_data.pop("admin_action", None)
             if inserted:
                 audit("vip_granted", f"user_id={vip_user_id}", user_id)
