@@ -34,5 +34,5 @@ nixLibs = [
 cmds = [
   "pip install --no-cache-dir -r requirements.txt",
   "python -m playwright install chromium",
-  "python -m py_compile bot.py lesson_solver.py",
+  "python -m py_compile bot.py lesson_solver.py database.py",
 ]
