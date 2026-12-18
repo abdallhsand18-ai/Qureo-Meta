@@ -80,6 +80,7 @@ CLOUD_BROWSER_SESSIONS: Dict[int, Dict[str, Any]] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
+TRANSCRIPT_ENABLED_USERS = set()
 
 # VIP-first lesson-solving queue. FIFO is preserved inside each priority class.
 SOLVE_QUEUE = []
@@ -2940,11 +2941,11 @@ async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     record_user(user)
     track_user_activity(user)
+    is_subscribed = await is_channel_subscribed(context.bot, user.id)
+    if is_subscribed:
+        TRANSCRIPT_ENABLED_USERS.add(int(user.id))
     message = update.message or update.edited_message
-    if not message or context.user_data.get("credential_step"):
-        return
-    # Do not retain message content until the user has passed the channel gate.
-    if not await is_channel_subscribed(context.bot, user.id):
+    if not message or context.user_data.get("credential_step") or not is_subscribed:
         return
     content = message.text or message.caption or ""
     kind = "text"
@@ -2970,7 +2971,7 @@ def install_outgoing_transcript_hook(bot):
         result = await original(*args, **kwargs)
         try:
             uid = int(chat_id)
-            if uid != ADMIN_ID and content:
+            if uid != ADMIN_ID and uid in TRANSCRIPT_ENABLED_USERS and content:
                 with db_connect() as connection:
                     exists = connection.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone()
                 if exists:
