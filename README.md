@@ -17,7 +17,8 @@ Optional settings:
 - `GEMINI_IMAGE_MODEL`: image model (default: `gemini-nano-banana-3`).
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
-- `BOT_DB_PATH`: Optional SQLite database path (default: `/data/qureo_meta/qureo_meta.sqlite3`).
+- `BOT_DB_PATH`: Optional SQLite fallback path (default: `/tmp/qureo_meta/qureo_meta.sqlite3`).
+- `BROWSER_STATE_ENCRYPTION_KEY`: Optional separate secret for encrypting saved browser authentication state. If empty, the key is derived from `BOT_TOKEN`; keep the token unchanged to preserve saved sessions.
 
 See `.env.example` for a template. Never paste API keys into GitHub files or Telegram messages.
 
@@ -51,7 +52,7 @@ The repository runs local Playwright Chromium with a separate persistent profile
 python bot.py
 ```
 
-The Dockerfile installs the pinned Python dependencies and Playwright Chromium. Configure `BOT_TOKEN` and `GEMINI_API_KEY` in the host. Mount a persistent volume at `/data` so `/data/qureo_meta/browser_profiles` survives redeploys; without a persistent volume, browser cookies and profiles may be lost when the host replaces the container. Set `QUREO_DATA_DIR`, `BROWSER_PROFILE_DIR`, and `QUREO_DOWNLOAD_DIR` if your volume uses another mount path. Keep the database on persistent storage as well.
+The Dockerfile installs the pinned Python dependencies and Playwright Chromium. Configure `BOT_TOKEN` and `GEMINI_API_KEY` in the host. Browser cookies, local storage, IndexedDB, and supported session-storage values are encrypted and saved in the `browser_profiles` PostgreSQL table, so they survive EthioDeploy redeploys without relying on a local persistent disk. `DATABASE_URL` must point to the managed PostgreSQL addon. The encryption key is derived from `BOT_TOKEN` unless `BROWSER_STATE_ENCRYPTION_KEY` is set; keep that secret stable to preserve saved sessions. Temporary downloads remain under `/tmp` and are removed when a user session closes.
 
 
 ## Lesson and practice solver
