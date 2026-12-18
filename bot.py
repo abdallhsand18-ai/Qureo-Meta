@@ -25,8 +25,8 @@ import ssl
 import http.client
 import concurrent.futures
 
-# Keep hosting-provided network/proxy settings intact. Cloud browser traffic is
-# routed by Hyperbrowser; local fallback uses the host's normal network setup.
+# Browser policy: run Playwright Chromium locally inside EthioDeploy.
+# No paid cloud-browser provider or cloud-browser API key is required.
 
 import re
 import sqlite3
