@@ -8,8 +8,6 @@ Set these in the hosting provider's **Secrets / Environment Variables** section.
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
 - `GEMINI_API_KEY`: General Gemini text key, used for research and the owner assistant.
-- `BROWSER_USE_API_KEY`: Optional; ignored unless paid cloud browsing is explicitly enabled.
-- `HYPERBROWSER_API_KEY`: Optional; ignored unless paid cloud browsing is explicitly enabled.
 - `GEMINI_TASKS_API_KEY`: Optional dedicated text key for AI employee tasks. If empty, the bot falls back to `GEMINI_API_KEY`.
 - `GEMINI_IMAGE_API_KEY`: Optional dedicated image-generation key. If empty, the bot falls back to `GEMINI_API_KEY`.
 
@@ -20,14 +18,6 @@ Optional settings:
 - `CHANNEL_USERNAME`: public channel username (default: `@Qureo4`).
 - `CHANNEL_URL`: public channel invite/link (default: `https://t.me/Qureo4`).
 - `BOT_DB_PATH`: SQLite database path (default: `qureo_meta.sqlite3`).
-- `BROWSER_PROVIDER`: Defaults to `local` (Playwright Chromium on the host).
-- `ALLOW_PAID_CLOUD_BROWSERS`: Defaults to `0`; cloud browser sessions are forcibly disabled unless explicitly set to `1`.
-- `BROWSER_USE_TIMEOUT_MINUTES`: Cloud session lifetime only, when paid cloud browsing is explicitly enabled.
-- `HYPERBROWSER_ALLOW_LOCAL_FALLBACK`: Defaults to `1`; local Chromium is the no-cloud default.
-- `HYPERBROWSER_REGION`: Browser execution region (default `europe-west`).
-- `HYPERBROWSER_FALLBACK_REGIONS`: Optional comma-separated regions tried only after the first region fails to load platform JavaScript (default `us-east,us-west`). Each extra attempt creates a billable browser session.
-- `HYPERBROWSER_USE_PROXY`: Defaults to `0`; enable only if the Hyperbrowser plan includes managed proxies.
-- `HYPERBROWSER_PROXY_COUNTRY`: Optional ISO country code for the managed proxy, such as `EG`.
 
 See `.env.example` for a template. Never paste API keys into GitHub files or Telegram messages.
 
@@ -55,13 +45,13 @@ The channel assistant prepares draft posts and short video content. Publishing r
 
 ## Deployment
 
-The repository is configured to run with local Playwright Chromium by default (no paid cloud browser session):
+The repository runs local Playwright Chromium with a separate persistent profile for each Telegram user. Cookies and browser storage are retained in the profile directory:
 
 ```bash
 python bot.py
 ```
 
-The Dockerfile installs Python dependencies and Playwright Chromium. QUREO/SPX sessions use local Chromium by default; Browser Use and Hyperbrowser keys are ignored unless `ALLOW_PAID_CLOUD_BROWSERS=1` is explicitly set. Configure `BOT_TOKEN` and `GEMINI_API_KEY` in the host. No cloud browser API key is required in no-cost mode. Keep the SQLite database on persistent storage if the host supports it; ephemeral disks can lose user/task history after redeploys.
+The Dockerfile installs the pinned Python dependencies and Playwright Chromium. Configure `BOT_TOKEN` and `GEMINI_API_KEY` in the host. Mount a persistent volume at `/data` so `/data/qureo_meta/browser_profiles` survives redeploys; without a persistent volume, browser cookies and profiles may be lost when the host replaces the container. Set `QUREO_DATA_DIR`, `BROWSER_PROFILE_DIR`, and `QUREO_DOWNLOAD_DIR` if your volume uses another mount path. Keep the database on persistent storage as well.
 
 
 ## Lesson and practice solver
