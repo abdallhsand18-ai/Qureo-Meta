@@ -3102,24 +3102,36 @@ async def vip_photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    photo = message.photo[-1] if message.photo else None
-    if photo is None:
+    if message.photo:
+        media = message.photo[-1]
+        file_id = media.file_id
+        file_size = media.file_size
+        mime_type = "image/jpeg"
+    elif message.document:
+        media = message.document
+        file_id = media.file_id
+        file_size = media.file_size
+        mime_type = (media.mime_type or "").lower()
+        if mime_type not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
+            await message.reply_text("صيغة الصورة غير مدعومة. أرسل JPG أو PNG أو WEBP أو أرسلها كصورة عادية.")
+            return
+    else:
         await message.reply_text("لم أستلم صورة صالحة. أرسل صورة السؤال مرة أخرى.")
         return
-    if photo.file_size and photo.file_size > 8 * 1024 * 1024:
+    if file_size and file_size > 8 * 1024 * 1024:
         await message.reply_text("الصورة أكبر من الحد المسموح (8 ميجابايت). أرسل نسخة أصغر أو مضغوطة.")
         return
 
     status = await message.reply_text("📷 وصلت الصورة. جاري قراءة السؤال وتحليله خطوة بخطوة...")
     try:
-        telegram_file = await context.bot.get_file(photo.file_id)
+        telegram_file = await context.bot.get_file(file_id)
         image_bytes = bytes(await telegram_file.download_as_bytearray())
         if not image_bytes or len(image_bytes) > 8 * 1024 * 1024:
             raise RuntimeError("الصورة فارغة أو أكبر من 8 ميجابايت.")
         caption = (message.caption or "").strip()[:3500]
         prompt = science_instruction(caption, image_mode=True)
         await context.bot.send_chat_action(chat_id=user.id, action="typing")
-        answer = await asyncio.to_thread(gemini_science_vision, prompt, image_bytes, "image/jpeg")
+        answer = await asyncio.to_thread(gemini_science_vision, prompt, image_bytes, mime_type)
         del image_bytes
         try:
             await status.delete()
@@ -5584,7 +5596,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             try:
                 await context.bot.send_message(
                     chat_id=vip_user_id,
-                    text="👑 تم تفعيل اشتراك Qureo Meta VIP لحسابك. أصبحت طلبات حل التدريبات الخاصة بك تحصل على أولوية قبل الطابور العادي.",
+                    text="👑 تم تفعيل اشتراك Qureo Meta VIP لحسابك.\n\n✅ أولوية أعلى في طابور حل التدريبات.\n🧠 المساعد العلمي لجميع المواد متاح لك.\n📷 يمكنك إرسال صور الأسئلة وتحليلها بخطوات الحل. افتح /start لعرض قائمة VIP.",
                 )
                 notification = "\n📨 تم إرسال إشعار للمستخدم."
             except Exception:
@@ -6491,7 +6503,7 @@ def main():
 
     app.add_handler(CommandHandler("cancel", cancel_command))
     app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler(filters.PHOTO, vip_photo_handler))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, vip_photo_handler))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, credential_handler)
     )
