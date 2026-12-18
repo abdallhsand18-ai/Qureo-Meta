@@ -2792,6 +2792,10 @@ def set_setting(key: str, value: str):
 
 
 def is_vip_user(user_id: int) -> bool:
+    # The bot owner always receives VIP priority automatically; no database
+    # row or manual activation is required for the owner's Telegram account.
+    if int(user_id) == ADMIN_ID:
+        return True
     try:
         with db_connect() as connection:
             row = connection.execute(
@@ -2813,14 +2817,20 @@ def vip_members_page():
                ORDER BY v.granted_at DESC LIMIT 40"""
         ).fetchall()
         total = connection.execute("SELECT COUNT(*) FROM vip_members").fetchone()[0]
+    # Show the owner as an automatic, non-removable VIP member.
+    owner_is_listed = any(int(row[0]) == ADMIN_ID for row in rows)
+    if not owner_is_listed:
+        rows.insert(0, (ADMIN_ID, "تلقائي دائم", "مالك البوت", ""))
+        total += 1
     lines = [f"👑 إدارة اشتراكات VIP · الإجمالي: {total}", ""]
     buttons = []
     for uid, granted_at, first_name, username in rows:
         name = first_name or (f"@{username}" if username else "اسم غير مسجل")
         lines.append(f"👑 {name} · ID: {uid}\n🗓️ {granted_at[:10]}")
-        buttons.append([InlineKeyboardButton(
-            f"❌ إلغاء VIP · {uid}", callback_data=f"admin_vip_remove:{uid}"
-        )])
+        if int(uid) != ADMIN_ID:
+            buttons.append([InlineKeyboardButton(
+                f"❌ إلغاء VIP · {uid}", callback_data=f"admin_vip_remove:{uid}"
+            )])
     if not rows:
         lines.append("لا يوجد أعضاء VIP حتى الآن.")
     buttons.insert(0, [InlineKeyboardButton("➕ تفعيل VIP لمستخدم", callback_data="admin_vip_add")])
