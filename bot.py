@@ -359,225 +359,37 @@ async def start_managed_browser(
     playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None,
     provider_override=None,
 ):
-    """Use Browser Use Cloud Chrome first, with Hyperbrowser as a fallback.
+    """Launch only the local Playwright Chromium browser inside EthioDeploy.
 
-    A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
+    No cloud-browser SDK, API key, proxy, or paid browser session is used.
     """
-    cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
-    browser_use_key = os.getenv("BROWSER_USE_API_KEY", "").strip()
-    requested_provider = str(
-        provider_override or os.getenv("BROWSER_PROVIDER", "local")
-    ).strip().lower()
-
-    # Strict no-billing mode: cloud browser providers are disabled unless the
-    # owner explicitly opts in. API keys alone must never start a billable session.
-    allow_paid_cloud = os.getenv("ALLOW_PAID_CLOUD_BROWSERS", "0").strip().lower() in (
-        "1", "true", "yes"
-    )
-    if not allow_paid_cloud:
-        requested_provider = "local"
-        cloud_key = ""
-        browser_use_key = ""
-
-    if requested_provider in ("browser_use", "browser-use") and not browser_use_key:
-        if cloud_key:
-            logger.warning("BROWSER_USE_API_KEY is missing; using Hyperbrowser fallback.")
-            requested_provider = "hyperbrowser"
-        else:
-            raise RuntimeError("BROWSER_USE_API_KEY غير موجود لتشغيل Browser Use Cloud.")
-
-    if requested_provider in ("browser_use", "browser-use") or (
-        not cloud_key and browser_use_key
-    ):
-        try:
-            timeout_minutes = int(os.getenv("BROWSER_USE_TIMEOUT_MINUTES", "45"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("BROWSER_USE_TIMEOUT_MINUTES يجب أن يكون رقمًا بالدقائق.") from exc
-        if not 1 <= timeout_minutes <= 240:
-            raise RuntimeError("BROWSER_USE_TIMEOUT_MINUTES يجب أن يكون بين 1 و240 دقيقة.")
-        from browser_use_sdk.v4 import BrowserUse
-
-        client = BrowserUse(api_key=browser_use_key)
-        session = None
-        browser = None
-        try:
-            # Short bounded lifetime limits unexpected billing if the bot is interrupted.
-            session = await asyncio.to_thread(
-                client.browsers.create,
-                timeout=timeout_minutes,
-                proxy_country_code=None,
-                browser_screen_width=int(viewport.get("width", 1365)),
-                browser_screen_height=int(viewport.get("height", 900)),
-            )
-            cdp_url = getattr(session, "cdp_url", None)
-            if not cdp_url:
-                raise RuntimeError(
-                    "Browser Use لم يُرجع cdpUrl؛ تحقق من صلاحية المفتاح وأنه Full Access."
-                )
-            browser = await playwright.chromium.connect_over_cdp(
-                cdp_url, timeout=60000
-            )
-            contexts = browser.contexts
-            context = contexts[0] if contexts else await browser.new_context(
-                viewport=viewport, locale="en-US", accept_downloads=True
-            )
-            context.set_default_timeout(20000)
-            CLOUD_BROWSER_SESSIONS[id(browser)] = {
-                "provider": "browser_use",
-                "client": client,
-                "session_id": session.id,
-                "live_url": getattr(session, "live_url", None),
-            }
-            browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
-            browser_name = f"Browser Use Cloud Chrome {browser.version}"
-            logger.info("Connected to Browser Use Cloud session %s", str(session.id)[:12])
-            return browser, context, browser_name
-        except Exception as browser_use_error:
-            if browser is not None:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
-            if session is not None:
-                try:
-                    await asyncio.to_thread(client.browsers.stop, session.id)
-                except Exception as stop_error:
-                    logger.error("Browser Use cleanup failed: %s", type(stop_error).__name__)
-            if cloud_key and provider_override is None:
-                logger.warning(
-                    "Browser Use startup failed (%s); trying Hyperbrowser fallback.",
-                    type(browser_use_error).__name__,
-                )
-                return await start_managed_browser(
-                    playwright, viewport, mobile=mobile,
-                    host_resolver_ip=host_resolver_ip,
-                    region_override=region_override,
-                    provider_override="hyperbrowser_only",
-                )
-            raise
-
-    if requested_provider not in (
-        "hyperbrowser", "hyper-browser", "hyperbrowser_only",
-        "local", "local_chromium", "chromium",
-    ):
-        raise RuntimeError(
-            "BROWSER_PROVIDER يجب أن يكون local أو hyperbrowser أو browser_use."
-        )
-
-    if cloud_key:
-        from hyperbrowser import AsyncHyperbrowser
-
-        client = AsyncHyperbrowser(api_key=cloud_key)
-        await client.__aenter__()
-        cloud_session = None
-        browser = None
-        try:
-            # Region changes where the remote browser runs. Proxy use is
-            # opt-in because it may be a separately billed plan feature.
-            region, session_options, use_proxy = build_hyperbrowser_session_options(
-                region_override
-            )
-            cloud_session = await client.sessions.create(session_options)
-            if not getattr(cloud_session, "ws_endpoint", None):
-                raise RuntimeError("Hyperbrowser session response did not include ws_endpoint")
-            browser = await playwright.chromium.connect_over_cdp(
-                cloud_session.ws_endpoint, timeout=60000
-            )
-            contexts = browser.contexts
-            if contexts:
-                context = contexts[0]
-            else:
-                context = await browser.new_context(
-                    viewport=viewport,
-                    locale="en-US",
-                    accept_downloads=True,
-                )
-            context.set_default_timeout(20000)
-            CLOUD_BROWSER_SESSIONS[id(browser)] = {
-                "client": client,
-                "session_id": cloud_session.id,
-                "live_url": getattr(cloud_session, "live_url", None),
-                "region": region,
-                "proxy_enabled": use_proxy,
-            }
-            browser.on("disconnected", lambda: _schedule_cloud_browser_cleanup(browser))
-            browser_name = f"Hyperbrowser Cloud Chrome {browser.version} ({region})"
-            logger.info(
-                "Connected to Hyperbrowser cloud session %s",
-                str(cloud_session.id)[:12],
-            )
-            return browser, context, browser_name
-        except Exception:
-            if browser is not None:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
-            if cloud_session is not None:
-                try:
-                    await client.sessions.stop(cloud_session.id)
-                except Exception:
-                    pass
-            try:
-                await client.__aexit__(None, None, None)
-            except Exception:
-                pass
-            if browser_use_key and provider_override != "hyperbrowser_only":
-                logger.warning(
-                    "Hyperbrowser startup failed; trying independent Browser Use Cloud"
-                )
-                return await start_managed_browser(
-                    playwright, viewport, mobile=mobile,
-                    host_resolver_ip=host_resolver_ip,
-                    provider_override="browser_use",
-                )
-            raise
-
-    if browser_use_key:
-        return await start_managed_browser(
-            playwright, viewport, mobile=mobile,
-            host_resolver_ip=host_resolver_ip,
-            provider_override="browser_use",
-        )
-
-    if (
-        requested_provider not in ("local", "local_chromium", "chromium")
-        and os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1"
-    ):
-        raise RuntimeError(
-            "لم يتم ضبط مزود متصفح صالح. اختر BROWSER_PROVIDER=local "
-            "أو فعّل مزودًا سحابيًا بموافقة صريحة."
-        )
-
-    browser_args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    browser_args = [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+    ]
     if host_resolver_ip:
-        # Pin only the QUREO portal hostname to a DNS-tested CloudFront edge.
-        # Chrome still navigates to the original HTTPS hostname, preserving SNI,
-        # certificate validation, cookies, and same-origin behavior.
+        # Pin only QUREO's hostname to a DNS-tested CloudFront edge.
+        # The original HTTPS hostname is retained for TLS SNI and cookies.
         try:
-            import ipaddress
             validated_ip = str(ipaddress.ip_address(str(host_resolver_ip).strip()))
         except ValueError as exc:
-            raise RuntimeError("عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة.") from exc
+            raise RuntimeError(
+                "عنوان CloudFront المرشح غير صالح؛ تم إلغاء إعادة المحاولة."
+            ) from exc
         browser_args.append(
             f"--host-resolver-rules=MAP me-portal.qureo.education {validated_ip},EXCLUDE localhost"
         )
-        logger.info("Pinning QUREO hostname to validated CloudFront edge %s", validated_ip)
-
-    launch_args = {
-        "headless": True,
-        "args": browser_args,
-    }
-    try:
-        browser = await playwright.chromium.launch(channel="chrome", **launch_args)
-        browser_name = f"Google Chrome {browser.version} (local fallback)"
-    except Exception as chrome_error:
-        logger.warning(
-            "Google Chrome launch failed; using bundled Chromium: %s",
-            type(chrome_error).__name__,
+        logger.info(
+            "Pinning QUREO hostname to validated CloudFront edge %s",
+            validated_ip,
         )
-        browser = await playwright.chromium.launch(**launch_args)
-        browser_name = f"Chromium {browser.version} (local fallback)"
+
+    browser = await playwright.chromium.launch(
+        headless=True,
+        args=browser_args,
+    )
+    browser_name = f"Chromium {browser.version} (EthioDeploy local)"
     try:
         context_options = {
             "viewport": viewport,
@@ -591,7 +403,7 @@ async def start_managed_browser(
             context_options["has_touch"] = True
         context = await browser.new_context(**context_options)
         context.set_default_timeout(20000)
-        logger.info("Browser started: %s", browser_name)
+        logger.info("Local browser started: %s", browser_name)
         return browser, context, browser_name
     except Exception:
         await browser.close()
