@@ -359,23 +359,32 @@ async def start_managed_browser(
     playwright, viewport, mobile=False, host_resolver_ip=None, region_override=None,
     provider_override=None,
 ):
-    """Use Hyperbrowser Cloud Chrome for production browser sessions.
+    """Use Browser Use Cloud Chrome first, with Hyperbrowser as a fallback.
 
     A local browser is allowed only when HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1.
-    This prevents an incorrectly configured deployment from silently reverting
-    to the same EthioDeploy network route that previously returned HTML for JS.
     """
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
     browser_use_key = os.getenv("BROWSER_USE_API_KEY", "").strip()
     requested_provider = str(
-        provider_override or os.getenv("BROWSER_PROVIDER", "hyperbrowser")
+        provider_override or os.getenv("BROWSER_PROVIDER", "browser_use")
     ).strip().lower()
+
+    if requested_provider in ("browser_use", "browser-use") and not browser_use_key:
+        if cloud_key:
+            logger.warning("BROWSER_USE_API_KEY is missing; using Hyperbrowser fallback.")
+            requested_provider = "hyperbrowser"
+        else:
+            raise RuntimeError("BROWSER_USE_API_KEY غير موجود لتشغيل Browser Use Cloud.")
 
     if requested_provider in ("browser_use", "browser-use") or (
         not cloud_key and browser_use_key
     ):
-        if not browser_use_key:
-            raise RuntimeError("BROWSER_USE_API_KEY غير موجود لتشغيل Browser Use Cloud.")
+        try:
+            timeout_minutes = int(os.getenv("BROWSER_USE_TIMEOUT_MINUTES", "45"))
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("BROWSER_USE_TIMEOUT_MINUTES يجب أن يكون رقمًا بالدقائق.") from exc
+        if not 1 <= timeout_minutes <= 240:
+            raise RuntimeError("BROWSER_USE_TIMEOUT_MINUTES يجب أن يكون بين 1 و240 دقيقة.")
         from browser_use_sdk.v4 import BrowserUse
 
         client = BrowserUse(api_key=browser_use_key)
@@ -385,7 +394,7 @@ async def start_managed_browser(
             # Short bounded lifetime limits unexpected billing if the bot is interrupted.
             session = await asyncio.to_thread(
                 client.browsers.create,
-                timeout=15,
+                timeout=timeout_minutes,
                 proxy_country_code=None,
                 browser_screen_width=int(viewport.get("width", 1365)),
                 browser_screen_height=int(viewport.get("height", 900)),
@@ -413,7 +422,7 @@ async def start_managed_browser(
             browser_name = f"Browser Use Cloud Chrome {browser.version}"
             logger.info("Connected to Browser Use Cloud session %s", str(session.id)[:12])
             return browser, context, browser_name
-        except Exception:
+        except Exception as browser_use_error:
             if browser is not None:
                 try:
                     await browser.close()
@@ -424,9 +433,20 @@ async def start_managed_browser(
                     await asyncio.to_thread(client.browsers.stop, session.id)
                 except Exception as stop_error:
                     logger.error("Browser Use cleanup failed: %s", type(stop_error).__name__)
+            if cloud_key and provider_override is None:
+                logger.warning(
+                    "Browser Use startup failed (%s); trying Hyperbrowser fallback.",
+                    type(browser_use_error).__name__,
+                )
+                return await start_managed_browser(
+                    playwright, viewport, mobile=mobile,
+                    host_resolver_ip=host_resolver_ip,
+                    region_override=region_override,
+                    provider_override="hyperbrowser_only",
+                )
             raise
 
-    if requested_provider not in ("hyperbrowser", "hyper-browser"):
+    if requested_provider not in ("hyperbrowser", "hyper-browser", "hyperbrowser_only"):
         raise RuntimeError(
             "BROWSER_PROVIDER يجب أن يكون hyperbrowser أو browser_use."
         )
@@ -992,7 +1012,13 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
                 type: s.type || 'classic',
                 ready: !s.src || s.readyState === 'complete'
             })).slice(0, 30),
-            bodyLength: document.body ? document.body.innerText.length : 0
+            bodyLength: document.body ? document.body.innerText.length : 0,
+            visibleControls: Array.from(document.querySelectorAll(
+                'input,button,a,select,textarea,[role="button"]'
+            )).filter(e => {
+                const r=e.getBoundingClientRect(), s=getComputedStyle(e);
+                return r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden';
+            }).length
         })""")
     except Exception as exc:
         state = {"inspectionError": type(exc).__name__}
@@ -1010,10 +1036,24 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
         or "javascript" in item.lower() and "text/html" in item.lower()
     ]
 
+    external_script_tags = any(
+        str(item.get("src") or "").startswith(("https://", "http://"))
+        for item in state.get("scriptTags", [])
+        if isinstance(item, dict)
+    )
+    empty_app_shell = (
+        int(state.get("bodyLength") or 0) < 20
+        and int(state.get("visibleControls") or 0) == 0
+        and external_script_tags
+    )
+
     state["waitNotes"] = wait_notes
     state["scriptMimeFailures"] = script_failures[:8]
     state["moduleConsoleErrors"] = mime_console_errors[:8]
-    state["assetsReady"] = not script_failures and not mime_console_errors
+    state["emptyAppShellFailure"] = empty_app_shell
+    state["assetsReady"] = (
+        not script_failures and not mime_console_errors and not empty_app_shell
+    )
     return state
 
 
@@ -1031,10 +1071,9 @@ async def diagnose_origin_from_python(asset_urls=None, origin_url=None):
 
     origin = urlsplit(origin_url or QUREO)
     host = origin.hostname or "me-portal.qureo.education"
-    default_paths = (
-        "/assets/manifest-0a4c9b4f.js",
-        "/assets/entry.client-DGTQHa9d.js",
-    ) if host == "me-portal.qureo.education" else ()
+    # QUREO asset names are content-hashed and can change after deployments.
+    # Only inspect exact asset URLs observed in the current browser session.
+    default_paths = ()
     targets = []
     for raw_url in (asset_urls or []):
         try:
@@ -5342,6 +5381,7 @@ async def login_to_qureo(
             viewport={"width": 1365, "height": 900},
             mobile=False,
         )
+        initial_browser_name = browser_name
         page = await context.new_page()
         diagnostics = attach_page_diagnostics(page)
         stage = "فتح رابط المنصة"
@@ -5500,6 +5540,59 @@ async def login_to_qureo(
 
             if (
                 not asset_state.get("assetsReady", True)
+                and initial_browser_name.startswith("Browser Use")
+                and os.getenv("HYPERBROWSER_API_KEY", "").strip()
+            ):
+                next_browser = next_context = None
+                try:
+                    next_browser, next_context, next_name = await start_managed_browser(
+                        playwright,
+                        viewport={"width": 1365, "height": 900},
+                        mobile=False,
+                        provider_override="hyperbrowser_only",
+                    )
+                    next_page = await next_context.new_page()
+                    next_diagnostics = attach_page_diagnostics(next_page)
+                    next_response = await goto_with_retry(
+                        next_page, entry_url, timeout_ms=45000
+                    )
+                    next_asset_state = await wait_for_application_assets(
+                        next_page, next_diagnostics, settle_ms=4500
+                    )
+                    if next_asset_state.get("assetsReady", False):
+                        await close_managed_browser(browser, context)
+                        browser, context, page = next_browser, next_context, next_page
+                        browser_name, diagnostics = next_name, next_diagnostics
+                        response, asset_state = next_response, next_asset_state
+                        edge_probe_summary = (
+                            edge_probe_summary
+                            + "\nنجح مسار Hyperbrowser الاحتياطي في تحميل ملفات التطبيق."
+                        ).strip()
+                        logger.info("Hyperbrowser backup loaded %s application assets", platform_label)
+                    else:
+                        backup_diagnostic = await format_page_diagnostics(
+                            next_page, next_diagnostics
+                        )
+                        edge_probe_summary = (
+                            edge_probe_summary
+                            + "\nفشل مسار Hyperbrowser الاحتياطي أيضًا في تحميل JavaScript."
+                            + "\nتشخيص المتصفح الاحتياطي: "
+                            + backup_diagnostic[:650]
+                        ).strip()
+                        await close_managed_browser(next_browser, next_context)
+                except Exception as hyperbrowser_error:
+                    if next_browser is not None and next_browser is not browser:
+                        await close_managed_browser(next_browser, next_context)
+                    edge_probe_summary = (
+                        edge_probe_summary
+                        + "\nتعذر تشغيل Hyperbrowser الاحتياطي: "
+                        + type(hyperbrowser_error).__name__
+                        + ": "
+                        + redact_diagnostic_text(str(hyperbrowser_error))[:220]
+                    ).strip()
+
+            if (
+                not asset_state.get("assetsReady", True)
                 and not is_finance
                 and not browser_name.startswith(("Hyperbrowser", "Browser Use"))
             ):
@@ -5564,9 +5657,9 @@ async def login_to_qureo(
                 # Chrome response events are the authoritative evidence for
                 # that session; a Python request from EthioDeploy is a different
                 # network route and must not be presented as the browser result.
-                if browser_name.startswith("Hyperbrowser"):
+                if browser_name.startswith(("Hyperbrowser", "Browser Use")):
                     python_origin_diagnostic = (
-                        "تم تجاوز مقارنة HTTP المحلية: هذه الجلسة تعمل في Hyperbrowser Cloud. "
+                        "تم تجاوز مقارنة HTTP المحلية: هذه الجلسة تعمل في متصفح سحابي. "
                         "الأدلة التالية مأخوذة من استجابات Chrome السحابي نفسه، "
                         "وليست من شبكة EthioDeploy."
                     )
