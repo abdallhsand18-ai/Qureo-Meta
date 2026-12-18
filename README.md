@@ -10,6 +10,7 @@ Set these in the hosting provider's **Secrets / Environment Variables** section.
 - `GEMINI_API_KEY`: General Gemini text key, used for research and the owner assistant.
 - `GEMINI_TASKS_API_KEY`: Optional dedicated text key for AI employee tasks. If empty, the bot falls back to `GEMINI_API_KEY`.
 - `GEMINI_IMAGE_API_KEY`: Optional dedicated image-generation key. If empty, the bot falls back to `GEMINI_API_KEY`.
+- `DATABASE_URL`: PostgreSQL connection string injected by the EthioDeploy PostgreSQL addon; required to retain browser profiles across redeploys.
 
 Optional settings:
 
@@ -38,7 +39,7 @@ The image-generation button is owner-only. It uses `GEMINI_IMAGE_API_KEY` (or fa
 
 ## AI staff
 
-The staff buttons represent AI agents (not connected human employees). Each agent can be enabled/disabled and assigned a task; results and task status are saved in SQLite. The owner can also use automatic assignment, which chooses the enabled agent with the fewest previous tasks to balance the workload. Employee tasks use `GEMINI_TASKS_API_KEY` (or fall back to `GEMINI_API_KEY`).
+The staff buttons represent AI agents (not connected human employees). Each agent can be enabled/disabled and assigned a task; results and task status are saved in the configured database. The owner can also use automatic assignment, which chooses the enabled agent with the fewest previous tasks to balance the workload. Employee tasks use `GEMINI_TASKS_API_KEY` (or fall back to `GEMINI_API_KEY`).
 
 ## Channel growth and publishing
 
@@ -46,7 +47,7 @@ The channel assistant prepares draft posts and short video content. Publishing r
 
 ## Deployment
 
-The repository runs local Playwright Chromium with a separate persistent profile for each Telegram user. Cookies and browser storage are retained in the profile directory:
+The repository runs local Playwright Chromium with an isolated browser context for each Telegram user. Cookies and browser storage are encrypted and saved in PostgreSQL:
 
 ```bash
 python bot.py
