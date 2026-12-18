@@ -366,8 +366,18 @@ async def start_managed_browser(
     cloud_key = os.getenv("HYPERBROWSER_API_KEY", "").strip()
     browser_use_key = os.getenv("BROWSER_USE_API_KEY", "").strip()
     requested_provider = str(
-        provider_override or os.getenv("BROWSER_PROVIDER", "browser_use")
+        provider_override or os.getenv("BROWSER_PROVIDER", "local")
     ).strip().lower()
+
+    # Strict no-billing mode: cloud browser providers are disabled unless the
+    # owner explicitly opts in. API keys alone must never start a billable session.
+    allow_paid_cloud = os.getenv("ALLOW_PAID_CLOUD_BROWSERS", "0").strip().lower() in (
+        "1", "true", "yes"
+    )
+    if not allow_paid_cloud:
+        requested_provider = "local"
+        cloud_key = ""
+        browser_use_key = ""
 
     if requested_provider in ("browser_use", "browser-use") and not browser_use_key:
         if cloud_key:
@@ -446,9 +456,12 @@ async def start_managed_browser(
                 )
             raise
 
-    if requested_provider not in ("hyperbrowser", "hyper-browser", "hyperbrowser_only"):
+    if requested_provider not in (
+        "hyperbrowser", "hyper-browser", "hyperbrowser_only",
+        "local", "local_chromium", "chromium",
+    ):
         raise RuntimeError(
-            "BROWSER_PROVIDER يجب أن يكون hyperbrowser أو browser_use."
+            "BROWSER_PROVIDER يجب أن يكون local أو hyperbrowser أو browser_use."
         )
 
     if cloud_key:
@@ -527,11 +540,13 @@ async def start_managed_browser(
             provider_override="browser_use",
         )
 
-    if os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1":
+    if (
+        requested_provider not in ("local", "local_chromium", "chromium")
+        and os.getenv("HYPERBROWSER_ALLOW_LOCAL_FALLBACK", "0").strip() != "1"
+    ):
         raise RuntimeError(
-            "متغير HYPERBROWSER_API_KEY غير موجود. "
-            "أضف المفتاح في Environment Variables أو فعّل HYPERBROWSER_ALLOW_LOCAL_FALLBACK=1 "
-            "للتطوير المحلي فقط."
+            "لم يتم ضبط مزود متصفح صالح. اختر BROWSER_PROVIDER=local "
+            "أو فعّل مزودًا سحابيًا بموافقة صريحة."
         )
 
     launch_args = {
