@@ -46,6 +46,8 @@ SERIAL_TABLES = (
     "roadmap",
     "assistant_notes",
     "channel_posts",
+    "user_sessions",
+    "conversation_messages",
 )
 
 SCHEMA = (
