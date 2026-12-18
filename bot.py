@@ -50,6 +50,7 @@ from telegram.ext import (
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
+    TypeHandler,
     ContextTypes,
     filters,
 )
@@ -888,7 +889,8 @@ def attach_page_diagnostics(page):
                 for key in (
                     "server", "via", "location", "content-type", "content-length", "cache-control",
                     "age", "etag", "last-modified", "x-cache", "x-served-by",
-                    "x-cache-status", "x-amz-request-id", "x-amz-id-2", "x-amz-error-code"
+                    "x-cache-status", "x-amz-request-id", "x-amz-id-2", "x-amz-error-code",
+                    "via", "x-amz-cf-id", "x-amz-cf-pop"
                 )
                 if headers.get(key)
             }
@@ -960,6 +962,9 @@ def attach_page_diagnostics(page):
                     )
                     cache_status = headers.get("x-cache", "")
                     server = headers.get("server", "")
+                    via = headers.get("via", "")
+                    cf_pop = headers.get("x-amz-cf-pop", "")
+                    cf_request = headers.get("x-amz-cf-id", "")
                     if looks_html and same_as_document:
                         diagnosis = (
                             "التشخيص: خادم الأصول أعاد نفس صفحة HTML بدل ملف JS؛ "
@@ -981,7 +986,10 @@ def attach_page_diagnostics(page):
                         f"HTTP {response.status} | MIME={content_type[:90]} | {verdict} "
                         f"| bytes={len(raw)} | sha256={digest[:20]}{comparison} "
                         f"| server={server[:60] or 'غير معروف'} | x-cache={cache_status[:90] or 'غير موجود'} "
-                        f"| {diagnosis} | URL={safe_page_url(response.url)} | البداية={compact or '[فارغ]'}",
+                        f"| via={via[:100] or 'غير موجود'} | CF-POP={cf_pop[:40] or 'غير موجود'} "
+                        f"| CF-ID={cf_request[:70] or 'غير موجود'} "
+                        f"| {diagnosis} | final_url={safe_page_url(response.url)} "
+                        f"| body_excerpt={compact or '[فارغ]'}",
                         limit=16,
                     )
                 except Exception as exc:
@@ -2872,6 +2880,105 @@ def record_user(user):
     except Exception:
         logger.exception("Could not save Telegram user record")
 
+def _parse_iso(value):
+    try:
+        return datetime.fromisoformat(value)
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
+def save_conversation_message(user_id, direction, content, message_type="text"):
+    if not user_id or int(user_id) == ADMIN_ID or not content:
+        return
+    content = str(content).strip()[:3500]
+    if not content:
+        return
+    try:
+        with db_connect() as connection:
+            connection.execute(
+                "INSERT INTO conversation_messages(user_id,direction,message_type,content,created_at) VALUES(?,?,?,?,?)",
+                (int(user_id), direction, message_type[:30], content, datetime.now(timezone.utc).isoformat()),
+            )
+    except Exception:
+        logger.exception("Could not save conversation transcript entry")
+
+
+def track_user_activity(user):
+    if not user or int(user.id) == ADMIN_ID:
+        return
+    now = datetime.now(timezone.utc)
+    stamp = now.isoformat()
+    try:
+        with db_connect() as connection:
+            row = connection.execute(
+                "SELECT id,started_at,last_activity FROM user_sessions WHERE user_id=? AND ended_at='' ORDER BY id DESC LIMIT 1",
+                (int(user.id),),
+            ).fetchone()
+            if row:
+                sid, started, last = row
+                last_dt = _parse_iso(last)
+                if (now - last_dt).total_seconds() > 1800:
+                    duration = max(0, int((last_dt - _parse_iso(started)).total_seconds()))
+                    connection.execute("UPDATE user_sessions SET ended_at=?,duration_seconds=? WHERE id=?",
+                                       (last, duration, sid))
+                    row = None
+            if not row:
+                connection.execute("INSERT INTO user_sessions(user_id,started_at,last_activity) VALUES(?,?,?)",
+                                   (int(user.id), stamp, stamp))
+            else:
+                sid, started, _ = row
+                duration = max(0, int((now - _parse_iso(started)).total_seconds()))
+                connection.execute("UPDATE user_sessions SET last_activity=?,duration_seconds=? WHERE id=?",
+                                   (stamp, duration, sid))
+    except Exception:
+        logger.exception("Could not track user activity session")
+
+
+async def activity_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user, chat = update.effective_user, update.effective_chat
+    if not user or not chat or chat.type != "private" or int(user.id) == ADMIN_ID:
+        return
+    record_user(user)
+    track_user_activity(user)
+    message = update.effective_message
+    if not message or context.user_data.get("credential_step"):
+        return
+    content = message.text or message.caption or ""
+    kind = "text"
+    if message.photo:
+        kind, content = "photo", content or "[صورة مرفقة — لم يتم حفظ الصورة نفسها]"
+    elif message.document:
+        kind, content = "document", content or "[ملف مرفق — لم يتم حفظ الملف نفسه]"
+    elif message.voice:
+        kind, content = "voice", "[رسالة صوتية — لم يتم حفظ التسجيل]"
+    elif message.video:
+        kind, content = "video", content or "[فيديو مرفق — لم يتم حفظ الفيديو]"
+    if content:
+        save_conversation_message(user.id, "user", content, kind)
+
+
+def install_outgoing_transcript_hook(bot):
+    if getattr(bot, "_qureo_transcript_hook", False):
+        return
+    original = bot.send_message
+    async def tracked_send_message(*args, **kwargs):
+        chat_id = kwargs.get("chat_id", args[0] if args else None)
+        content = kwargs.get("text", args[1] if len(args) > 1 else "")
+        result = await original(*args, **kwargs)
+        try:
+            uid = int(chat_id)
+            if uid != ADMIN_ID and content:
+                with db_connect() as connection:
+                    exists = connection.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone()
+                if exists:
+                    save_conversation_message(uid, "bot", content, "text")
+        except Exception:
+            logger.exception("Could not record bot reply transcript")
+        return result
+    bot.send_message = tracked_send_message
+    bot._qureo_transcript_hook = True
+
+
 
 def is_admin(update: Update) -> bool:
     return bool(update.effective_user and is_admin_id(update.effective_user.id))
@@ -4173,9 +4280,17 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 f"🕒 آخر نشاط: {last_seen[:19]}\n"
                 f"📌 الحالة: {'🚫 محظور' if status == 'banned' else '✅ نشط'}"
             )
+            with db_connect() as connection:
+                stats = connection.execute("SELECT COUNT(*),COALESCE(SUM(duration_seconds),0) FROM user_sessions WHERE user_id=?", (uid,)).fetchone()
+                message_count = connection.execute("SELECT COUNT(*) FROM conversation_messages WHERE user_id=?", (uid,)).fetchone()[0]
+            visits, total_seconds = stats or (0, 0)
+            mins, secs = divmod(int(total_seconds or 0), 60)
+            hours, mins = divmod(mins, 60)
+            text += f"\n\n📊 مرات النشاط المسجلة: {visits}\n⏱️ مدة الاستخدام التقريبية: {hours}س {mins}د {secs}ث\n💬 رسائل المحادثة المحفوظة: {message_count}\nالمدة تقديرية بمهلة خمول 30 دقيقة."
             action = ("admin_unban:" if status == "banned" else "admin_ban:") + str(uid)
             label = "✅ فك الحظر" if status == "banned" else "🚫 حظر المستخدم"
             await safe_edit(query, text, reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💬 عرض المحادثة", callback_data=f"admin_user_chat:{uid}:0")],
                 [InlineKeyboardButton(label, callback_data=action)],
                 [InlineKeyboardButton("↩️ المستخدمون", callback_data="admin_users:0")],
                 [InlineKeyboardButton("🏠 لوحة الإدارة", callback_data="admin_home")]
@@ -4183,6 +4298,42 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         except Exception:
             logger.exception("Admin user details failed")
             await safe_edit(query, "تعذر عرض بيانات المستخدم.", reply_markup=admin_keyboard())
+
+    elif data.startswith("admin_user_chat:"):
+        try:
+            _, raw_uid, raw_page = data.split(":", 2)
+            uid, page, size = int(raw_uid), max(0, int(raw_page)), 8
+            with db_connect() as connection:
+                exists = connection.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone()
+                rows = connection.execute(
+                    "SELECT direction,message_type,content,created_at FROM conversation_messages WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (uid, size, page * size),
+                ).fetchall()
+                total = connection.execute("SELECT COUNT(*) FROM conversation_messages WHERE user_id=?", (uid,)).fetchone()[0]
+            if not exists:
+                await safe_edit(query, "المستخدم غير موجود.", reply_markup=admin_keyboard())
+                return
+            rows.reverse()
+            chunks = []
+            for direction, kind, content, created in rows:
+                who = "👤 المستخدم" if direction == "user" else "🤖 البوت"
+                stamp = (created or "")[:19].replace("T", " ")
+                chunks.append(f"{who} · {stamp} · {kind}\n{content[:650]}")
+            body = "\n\n".join(chunks) if chunks else "لا توجد رسائل محفوظة لهذا المستخدم حتى الآن."
+            buttons, nav = [], []
+            if page > 0:
+                nav.append(InlineKeyboardButton("⬅️ الأقدم", callback_data=f"admin_user_chat:{uid}:{page+1}"))
+            if (page + 1) * size < total:
+                nav.append(InlineKeyboardButton("الأحدث ➡️", callback_data=f"admin_user_chat:{uid}:{max(0,page-1)}"))
+            if nav:
+                buttons.append(nav)
+            buttons.append([InlineKeyboardButton("↩️ بيانات المستخدم", callback_data=f"admin_user:{uid}")])
+            buttons.append([InlineKeyboardButton("👥 المستخدمون", callback_data="admin_users:0")])
+            await safe_edit(query, f"💬 محادثة المستخدم {uid} · صفحة {page+1}\nالرسائل المحفوظة: {total}\n\n{body}"[:3900],
+                            reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception as exc:
+            logger.exception("Admin user conversation view failed")
+            await safe_edit(query, f"تعذر عرض المحادثة: {type(exc).__name__}", reply_markup=admin_keyboard())
 
     elif data.startswith("admin_ban:") or data.startswith("admin_unban:"):
         try:
@@ -4544,7 +4695,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
         f"🎟️ نوع الحساب: {'👑 VIP المميز' if is_vip_user(update.effective_user.id) else 'عادي'}\n"
         "🎓 تعلّم بذكاء • 📘 أنشئ بحثك • 📂 استلم ملفاتك\n"
-        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇",
+        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇\n\n🔐 تنبيه الخصوصية: يتم تسجيل نشاطك ورسائلك المرسلة للبوت وردوده لأغراض الدعم، ويمكن للمسؤول مراجعة سجل المحادثة. لا ترسل كلمات مرور أو بيانات حساسة.",
         reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None),
         parse_mode="Markdown",
     )
@@ -6461,6 +6612,7 @@ def main():
 
     async def configure_bot_commands(application):
         await initialize_redis()
+        install_outgoing_transcript_hook(application.bot)
         # Telegram shows its native Start button before the first activation.
         # These commands remain available from the bot menu afterward.
         await application.bot.set_my_commands([
@@ -6481,6 +6633,7 @@ def main():
         .build()
     )
 
+    app.add_handler(TypeHandler(Update, activity_tracker), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_command))
     async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
