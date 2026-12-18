@@ -80,32 +80,38 @@ BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
 
-# Lesson-solving FIFO queue. Redis coordinates requests across workers;
-# the in-memory queue remains available when Redis is not configured/ready.
+# VIP-first lesson-solving queue. FIFO is preserved inside each priority class.
 SOLVE_QUEUE = []
 SOLVE_QUEUE_LOCK = asyncio.Lock()
+LOCAL_ACTIVE_SOLVE_ITEM = None
 REDIS_URL = os.getenv("REDIS_URL", "").strip()
 REDIS_CLIENT = None
-REDIS_QUEUE_KEY = "qureo_meta:solve_queue:v1"
+REDIS_QUEUE_KEY = "qureo_meta:solve_queue:v2"
+REDIS_SEQUENCE_KEY = "qureo_meta:solve_queue:sequence:v2"
+REDIS_ACTIVE_KEY = "qureo_meta:solve_queue:active:v2"
 REDIS_QUEUE_MAX_AGE = 6 * 60 * 60
+REDIS_ACTIVE_TTL = 60 * 60
+
 REDIS_ENQUEUE_SCRIPT = """
-local items = redis.call('LRANGE', KEYS[1], 0, -1)
-local user_id = ARGV[1]
-local member = ARGV[2]
-local now = tonumber(ARGV[3])
-local max_age = tonumber(ARGV[4])
-for _, raw in ipairs(items) do
-  local ok, item = pcall(cjson.decode, raw)
-  if ok then
-    local created = tonumber(item.created_at or 0)
-    if created > 0 and now - created > max_age then
-      redis.call('LREM', KEYS[1], 1, raw)
-    elseif tostring(item.user_id) == user_id then
-      return 0
-    end
-  end
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
 end
-redis.call('RPUSH', KEYS[1], member)
+local seq = redis.call('INCR', KEYS[3])
+local priority = tonumber(ARGV[2])
+local score = priority * 1000000000000000 + seq
+redis.call('ZADD', KEYS[1], score, ARGV[1])
+redis.call('SET', KEYS[2], ARGV[1], 'EX', tonumber(ARGV[3]))
+return 1
+"""
+
+REDIS_CLEANUP_SCRIPT = """
+redis.call('ZREM', KEYS[1], ARGV[1])
+if redis.call('GET', KEYS[2]) == ARGV[1] then
+  redis.call('DEL', KEYS[2])
+end
+if redis.call('GET', KEYS[3]) == ARGV[1] then
+  redis.call('DEL', KEYS[3])
+end
 return 1
 """
 
@@ -114,74 +120,137 @@ def vip_whatsapp_url():
     message = "مرحبًا، أريد الاشتراك في Qureo Meta VIP بسعر 150 جنيه. من فضلك أرسل لي تفاصيل الاشتراك وطريقة التفعيل."
     return "https://wa.me/201152159143?text=" + quote(message)
 
-async def enqueue_solve_request(user_id: int):
+async def enqueue_solve_request(user_id: int, is_vip: bool = False):
     if REDIS_CLIENT is not None:
         token = secrets.token_hex(16)
-        now = int(time.time())
         member = json.dumps(
-            {"user_id": int(user_id), "token": token, "created_at": now},
+            {"user_id": int(user_id), "token": token, "vip": bool(is_vip)},
             separators=(",", ":"),
         )
+        pending_key = f"qureo_meta:solve_queue:pending:{int(user_id)}"
         try:
             accepted = await REDIS_CLIENT.eval(
-                REDIS_ENQUEUE_SCRIPT, 1, REDIS_QUEUE_KEY,
-                str(user_id), member, str(now), str(REDIS_QUEUE_MAX_AGE),
+                REDIS_ENQUEUE_SCRIPT, 3,
+                REDIS_QUEUE_KEY, pending_key, REDIS_SEQUENCE_KEY,
+                member, "0" if is_vip else "1", str(REDIS_QUEUE_MAX_AGE),
             )
         except Exception as exc:
-            logger.exception("Redis solve queue enqueue failed")
+            logger.exception("Redis VIP solve queue enqueue failed")
             raise RuntimeError("تعذر الاتصال بطابور Redis حاليًا. حاول مرة أخرى بعد قليل.") from exc
         if int(accepted) != 1:
             return None
-        return {"user_id": user_id, "redis": True, "member": member, "turn": None}
+        return {
+            "user_id": user_id, "vip": bool(is_vip), "redis": True,
+            "member": member, "pending_key": pending_key, "heartbeat": None,
+        }
 
-    item = {"user_id": user_id, "turn": asyncio.Event(), "redis": False}
+    item = {
+        "user_id": user_id, "vip": bool(is_vip), "turn": asyncio.Event(),
+        "redis": False,
+    }
+    global LOCAL_ACTIVE_SOLVE_ITEM
     async with SOLVE_QUEUE_LOCK:
         if any(existing["user_id"] == user_id for existing in SOLVE_QUEUE):
             return None
-        SOLVE_QUEUE.append(item)
-        if len(SOLVE_QUEUE) == 1:
-            item["turn"].set()
+        if is_vip:
+            if LOCAL_ACTIVE_SOLVE_ITEM in SOLVE_QUEUE:
+                insert_at = SOLVE_QUEUE.index(LOCAL_ACTIVE_SOLVE_ITEM) + 1
+            else:
+                insert_at = 0
+            SOLVE_QUEUE.insert(insert_at, item)
+        else:
+            SOLVE_QUEUE.append(item)
+        if LOCAL_ACTIVE_SOLVE_ITEM is None and SOLVE_QUEUE:
+            LOCAL_ACTIVE_SOLVE_ITEM = SOLVE_QUEUE[0]
+            LOCAL_ACTIVE_SOLVE_ITEM["turn"].set()
     return item
 
 async def queue_position(item):
     if item.get("redis"):
-        members = await REDIS_CLIENT.lrange(REDIS_QUEUE_KEY, 0, -1)
-        try:
-            return members.index(item["member"]) + 1
-        except ValueError:
+        rank = await REDIS_CLIENT.zrank(REDIS_QUEUE_KEY, item["member"])
+        if rank is None:
             return 0
+        position = int(rank) + 1
+        active = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
+        if active and active != item["member"]:
+            active_rank = await REDIS_CLIENT.zrank(REDIS_QUEUE_KEY, active)
+            if active_rank is None or int(active_rank) >= int(rank):
+                position += 1
+        return position
     try:
         return SOLVE_QUEUE.index(item) + 1
     except ValueError:
         return 0
 
+async def renew_redis_active_lock(item):
+    while True:
+        await asyncio.sleep(30)
+        try:
+            active = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
+            if active != item["member"]:
+                return
+            await REDIS_CLIENT.expire(REDIS_ACTIVE_KEY, REDIS_ACTIVE_TTL)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Redis active solve lease renewal failed")
+            return
+
 async def wait_for_solve_turn(item):
     if item.get("redis"):
         while True:
-            head = await REDIS_CLIENT.lindex(REDIS_QUEUE_KEY, 0)
-            if head == item["member"]:
-                return
-            if head is None:
-                raise RuntimeError("اختفى طلبك من طابور Redis؛ أعد المحاولة.")
+            try:
+                active = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
+                if active == item["member"]:
+                    return
+                if active is None:
+                    head = await REDIS_CLIENT.zrange(REDIS_QUEUE_KEY, 0, 0)
+                    if head and head[0] == item["member"]:
+                        acquired = await REDIS_CLIENT.set(
+                            REDIS_ACTIVE_KEY, item["member"],
+                            nx=True, ex=REDIS_ACTIVE_TTL,
+                        )
+                        if acquired:
+                            item["heartbeat"] = asyncio.create_task(
+                                renew_redis_active_lock(item)
+                            )
+                            return
+            except Exception as exc:
+                logger.exception("Redis VIP queue wait failed")
+                raise RuntimeError("انقطع اتصال طابور Redis. أعد المحاولة بعد استعادة الاتصال.") from exc
             await asyncio.sleep(0.8)
     else:
         await item["turn"].wait()
 
 async def finish_solve_request(item):
+    global LOCAL_ACTIVE_SOLVE_ITEM
     if item.get("redis"):
+        heartbeat = item.get("heartbeat")
+        if heartbeat:
+            heartbeat.cancel()
+            try:
+                await heartbeat
+            except asyncio.CancelledError:
+                pass
         try:
             if REDIS_CLIENT is not None:
-                await REDIS_CLIENT.lrem(REDIS_QUEUE_KEY, 1, item["member"])
+                await REDIS_CLIENT.eval(
+                    REDIS_CLEANUP_SCRIPT, 3,
+                    REDIS_QUEUE_KEY, item["pending_key"], REDIS_ACTIVE_KEY,
+                    item["member"],
+                )
         except Exception:
-            logger.exception("Redis solve queue cleanup failed")
+            logger.exception("Redis VIP queue cleanup failed")
         return
 
     async with SOLVE_QUEUE_LOCK:
         if item in SOLVE_QUEUE:
-            was_first = SOLVE_QUEUE[0] is item
+            was_active = LOCAL_ACTIVE_SOLVE_ITEM is item
             SOLVE_QUEUE.remove(item)
-            if was_first and SOLVE_QUEUE:
-                SOLVE_QUEUE[0]["turn"].set()
+            if was_active:
+                LOCAL_ACTIVE_SOLVE_ITEM = SOLVE_QUEUE[0] if SOLVE_QUEUE else None
+                if LOCAL_ACTIVE_SOLVE_ITEM is not None:
+                    LOCAL_ACTIVE_SOLVE_ITEM["turn"].set()
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -2684,6 +2753,43 @@ def set_setting(key: str, value: str):
         )
 
 
+def is_vip_user(user_id: int) -> bool:
+    try:
+        with db_connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM vip_members WHERE user_id=?", (int(user_id),)
+            ).fetchone()
+        return row is not None
+    except Exception:
+        logger.exception("Could not check VIP membership")
+        return False
+
+
+def vip_members_page():
+    with db_connect() as connection:
+        rows = connection.execute(
+            """SELECT v.user_id, v.granted_at, COALESCE(u.first_name, ''),
+                      COALESCE(u.username, '')
+               FROM vip_members v
+               LEFT JOIN users u ON u.user_id=v.user_id
+               ORDER BY v.granted_at DESC LIMIT 40"""
+        ).fetchall()
+        total = connection.execute("SELECT COUNT(*) FROM vip_members").fetchone()[0]
+    lines = [f"👑 إدارة اشتراكات VIP · الإجمالي: {total}", ""]
+    buttons = []
+    for uid, granted_at, first_name, username in rows:
+        name = first_name or (f"@{username}" if username else "اسم غير مسجل")
+        lines.append(f"👑 {name} · ID: {uid}\n🗓️ {granted_at[:10]}")
+        buttons.append([InlineKeyboardButton(
+            f"❌ إلغاء VIP · {uid}", callback_data=f"admin_vip_remove:{uid}"
+        )])
+    if not rows:
+        lines.append("لا يوجد أعضاء VIP حتى الآن.")
+    buttons.insert(0, [InlineKeyboardButton("➕ تفعيل VIP لمستخدم", callback_data="admin_vip_add")])
+    buttons.append([InlineKeyboardButton("↩️ لوحة الإدارة", callback_data="admin_home")])
+    return "\n".join(lines), InlineKeyboardMarkup(buttons)
+
+
 def record_user(user):
     if not user:
         return
@@ -3208,6 +3314,7 @@ def admin_keyboard():
         [InlineKeyboardButton("🤖 مساعدي الشخصي", callback_data="admin_assistant"),
          InlineKeyboardButton("✍️ آراء المستخدمين", callback_data="admin_feedback:0")],
         [InlineKeyboardButton("🎧 طلبات خدمة العملاء", callback_data="admin_support:0")],
+        [InlineKeyboardButton("👑 إدارة اشتراكات VIP", callback_data="admin_vip")],
         [InlineKeyboardButton("📣 موظف القناة والتسويق", callback_data="admin_channel")],
         [InlineKeyboardButton("🎨 إنشاء صورة بالذكاء الاصطناعي", callback_data="admin_image_generate")],
         [InlineKeyboardButton("🚀 خطة التطوير", callback_data="admin_roadmap"),
@@ -3289,6 +3396,51 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, "⛔ غير مصرح لك باستخدام لوحة الإدارة.")
         return
     data = query.data or ""
+
+    if data == "admin_vip":
+        if not is_owner(update):
+            await safe_edit(query, "⛔ إدارة اشتراكات VIP متاحة لمالك البوت فقط.", reply_markup=admin_keyboard())
+            return
+        text, markup = vip_members_page()
+        await safe_edit(query, text, reply_markup=markup)
+        return
+
+    if data == "admin_vip_add":
+        if not is_owner(update):
+            await safe_edit(query, "⛔ تفعيل VIP متاح لمالك البوت فقط.", reply_markup=admin_keyboard())
+            return
+        context.user_data["admin_action"] = "add_vip"
+        await safe_edit(
+            query,
+            "👑 تفعيل اشتراك VIP\n\n"
+            "أرسل Telegram ID الخاص بالمستخدم بالأرقام فقط بعد تأكيد استلام الاشتراك.\n"
+            "سيتم حفظه في قاعدة البيانات وإعطاؤه أولوية في طابور حل التدريبات.\n\n"
+            "للإلغاء أرسل /cancel.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("↩️ إدارة VIP", callback_data="admin_vip")]
+            ]),
+        )
+        return
+
+    if data.startswith("admin_vip_remove:"):
+        if not is_owner(update):
+            await safe_edit(query, "⛔ إلغاء VIP متاح لمالك البوت فقط.", reply_markup=admin_keyboard())
+            return
+        try:
+            vip_user_id = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            await safe_edit(query, "Telegram ID غير صالح.", reply_markup=admin_keyboard())
+            return
+        with db_connect() as connection:
+            cursor = connection.execute("DELETE FROM vip_members WHERE user_id=?", (vip_user_id,))
+        if cursor.rowcount:
+            audit("vip_removed", f"user_id={vip_user_id}", update.effective_user.id)
+            result_text = f"تم إلغاء VIP للمستخدم {vip_user_id}."
+        else:
+            result_text = "المستخدم ليس ضمن أعضاء VIP."
+        text, markup = vip_members_page()
+        await safe_edit(query, result_text + "\n\n" + text, reply_markup=markup)
+        return
 
     if data.startswith("admin_support:"):
         page=max(0,int(data.split(":",1)[1]))
@@ -4669,6 +4821,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_solve":
         user_id = update.effective_user.id
+        user_is_vip = is_vip_user(user_id)
         session = SESSIONS.get(user_id)
         page = session.get("page") if session else None
         if page is None or page.is_closed():
@@ -4676,7 +4829,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         try:
-            queue_item = await enqueue_solve_request(user_id)
+            queue_item = await enqueue_solve_request(user_id, is_vip=user_is_vip)
         except RuntimeError as queue_error:
             await safe_edit(query, "⚠️ " + str(queue_error), reply_markup=qassist_keyboard())
             return
@@ -4687,9 +4840,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             position = await queue_position(queue_item)
             if position > 1:
-                await safe_edit(query, f"🕓 تم إضافة طلبك إلى طابور حل التدريبات.\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
+                priority_label = "👑 أولوية VIP" if user_is_vip else "📘 الطابور العادي"
+                await safe_edit(query, f"🕓 تم إضافة طلبك إلى الطابور.\n{priority_label}\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
             else:
-                await safe_edit(query, "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
+                await safe_edit(query, "👑 دورك الآن بأولوية VIP؛ جاري تجهيز محرك الحل..." if user_is_vip else "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
             await wait_for_solve_turn(queue_item)
             session = SESSIONS.get(user_id)
             page = session.get("page") if session else None
@@ -5084,6 +5238,43 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     [InlineKeyboardButton("✅ تأكيد الإرسال", callback_data="admin_broadcast_confirm")],
                     [InlineKeyboardButton("❌ إلغاء", callback_data="admin_cancel_input")]
                 ])
+            )
+            return
+        if admin_action == "add_vip":
+            if not is_owner(update):
+                context.user_data.pop("admin_action", None)
+                await message.reply_text("⛔ مالك البوت فقط يمكنه تفعيل اشتراكات VIP.")
+                return
+            if not value.isdigit() or int(value) <= 0:
+                await message.reply_text("أرسل Telegram ID صحيحًا بالأرقام فقط، أو /cancel للإلغاء.")
+                return
+            vip_user_id = int(value)
+            now = datetime.now(timezone.utc).isoformat()
+            with db_connect() as connection:
+                connection.execute(
+                    """INSERT INTO vip_members(user_id, granted_by, granted_at)
+                       VALUES(?, ?, ?)
+                       ON CONFLICT(user_id) DO NOTHING""",
+                    (vip_user_id, user_id, now),
+                )
+                exists = connection.execute(
+                    "SELECT 1 FROM vip_members WHERE user_id=?", (vip_user_id,)
+                ).fetchone()
+            context.user_data.pop("admin_action", None)
+            audit("vip_granted", f"user_id={vip_user_id}", user_id)
+            notification = ""
+            try:
+                await context.bot.send_message(
+                    chat_id=vip_user_id,
+                    text="👑 تم تفعيل اشتراك Qureo Meta VIP لحسابك. أصبحت طلبات حل التدريبات الخاصة بك تحصل على أولوية قبل الطابور العادي.",
+                )
+                notification = "\n📨 تم إرسال إشعار للمستخدم."
+            except Exception:
+                notification = "\nℹ️ لم يمكن إرسال إشعار للمستخدم؛ سيظهر VIP عند استخدامه للبوت."
+            status = "مفعل بالفعل" if not exists else "تم تفعيل"
+            await message.reply_text(
+                f"👑 {status} VIP للمستخدم {vip_user_id}.{notification}",
+                reply_markup=vip_members_page()[1],
             )
             return
         if admin_action == "add_admin":
