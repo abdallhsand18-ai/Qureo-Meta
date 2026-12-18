@@ -14,7 +14,7 @@ logger = logging.getLogger("qureo_meta.database")
 
 DB_PATH = os.getenv(
     "BOT_DB_PATH",
-    os.path.join(os.getenv("QUREO_DATA_DIR", "/data/qureo_meta"), "qureo_meta.sqlite3"),
+    os.path.join(os.getenv("QUREO_DATA_DIR", "/tmp/qureo_meta"), "qureo_meta.sqlite3"),
 )
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_BACKEND = "postgresql" if DATABASE_URL else "sqlite"
@@ -38,6 +38,7 @@ TABLES = (
     "channel_posts",
     "user_sessions",
     "conversation_messages",
+    "browser_profiles",
 )
 SERIAL_TABLES = (
     "audit_logs",
@@ -128,6 +129,10 @@ SCHEMA = (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL,
         direction TEXT NOT NULL, message_type TEXT NOT NULL DEFAULT 'text',
         content TEXT NOT NULL, created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS browser_profiles (
+        user_id BIGINT PRIMARY KEY, encrypted_state TEXT NOT NULL,
+        updated_at TEXT NOT NULL
     )""",
 )
 
