@@ -12,7 +12,10 @@ from typing import Any, Iterable, Sequence
 
 logger = logging.getLogger("qureo_meta.database")
 
-DB_PATH = os.getenv("BOT_DB_PATH", "qureo_meta.sqlite3")
+DB_PATH = os.getenv(
+    "BOT_DB_PATH",
+    os.path.join(os.getenv("QUREO_DATA_DIR", "/data/qureo_meta"), "qureo_meta.sqlite3"),
+)
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_BACKEND = "postgresql" if DATABASE_URL else "sqlite"
 _SCHEMA_READY = False
