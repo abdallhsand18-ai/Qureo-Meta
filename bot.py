@@ -600,6 +600,7 @@ async def browser_profile_autosave(user_id: int, context, page):
         try:
             if context.is_closed():
                 return
+            page = BROWSER_CONTEXT_PAGES.get(id(context), page)
             await save_browser_profile_state(user_id, context, page)
         except asyncio.CancelledError:
             raise
@@ -678,6 +679,7 @@ async def start_managed_browser(
         context = await browser.new_context(**options)
         if user_id is not None:
             BROWSER_CONTEXT_USERS[id(context)] = user_id
+        context.on("page", lambda new_page: BROWSER_CONTEXT_PAGES.__setitem__(id(context), new_page))
         session_storage = (saved_profile or {}).get("session_storage") or {}
         if isinstance(session_storage, dict) and session_storage.get("origin"):
             session_json = json.dumps(session_storage, ensure_ascii=False, separators=(",", ":"))
