@@ -5896,6 +5896,7 @@ def main():
         .read_timeout(30)
         .write_timeout(30)
         .pool_timeout(20)
+        .concurrent_updates(32)
         .post_shutdown(post_shutdown)
         .build()
     )
