@@ -11,6 +11,7 @@ RUN apt-get update \
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
+RUN python -m playwright install --with-deps chromium
 
 COPY . .
 RUN python -m py_compile bot.py lesson_solver.py
