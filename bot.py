@@ -1585,9 +1585,8 @@ async def send_session_file(query, user_id, file_index):
             await query.message.reply_text("✅ تم إرسال الملف بنجاح.", reply_markup=session_menu_keyboard())
             return
 
-        # Fetch ordinary attachments inside the same browser page. With
-        # remote browser, the remote Chrome (not EthioDeploy's local HTTP client)
-        # must perform the request so its network route and cookies are reused.
+        # Fetch ordinary attachments inside the same authenticated Chromium page.
+        # This reuses the persistent profile cookies and the platform session.
         if page is None or page.is_closed():
             await safe_edit(
                 query,
@@ -6213,6 +6212,7 @@ async def login_to_qureo(
                 }
     
     
+        if not existing_session_authenticated:
             stage = "إدخال بيانات الدخول وإرسال النموذج"
             await username_field.fill(username_value)
             await password_field.fill(password_value)
