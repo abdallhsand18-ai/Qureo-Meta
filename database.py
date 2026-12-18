@@ -33,6 +33,8 @@ TABLES = (
     "roadmap",
     "assistant_notes",
     "channel_posts",
+    "user_sessions",
+    "conversation_messages",
 )
 SERIAL_TABLES = (
     "audit_logs",
@@ -111,6 +113,16 @@ SCHEMA = (
         caption TEXT NOT NULL, video_script TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'draft', created_by INTEGER NOT NULL,
         created_at TEXT NOT NULL, published_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS user_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL,
+        started_at TEXT NOT NULL, last_activity TEXT NOT NULL,
+        ended_at TEXT NOT NULL DEFAULT '', duration_seconds INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE IF NOT EXISTS conversation_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL,
+        direction TEXT NOT NULL, message_type TEXT NOT NULL DEFAULT 'text',
+        content TEXT NOT NULL, created_at TEXT NOT NULL
     )""",
 )
 
