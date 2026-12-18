@@ -15,4 +15,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile bot
-        run: python -m py_compile bot.py lesson_solver.py
+        run: python -m py_compile bot.py lesson_solver.py database.py tests/test_database.py
+      - name: Test database adapter
+        run: python -m unittest discover -s tests -v
