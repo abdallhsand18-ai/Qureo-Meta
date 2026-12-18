@@ -3112,7 +3112,7 @@ async def vip_photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     status = await message.reply_text("📷 وصلت الصورة. جاري قراءة السؤال وتحليله خطوة بخطوة...")
     try:
-        telegram_file = await photo.get_file()
+        telegram_file = await context.bot.get_file(photo.file_id)
         image_bytes = bytes(await telegram_file.download_as_bytearray())
         if not image_bytes or len(image_bytes) > 8 * 1024 * 1024:
             raise RuntimeError("الصورة فارغة أو أكبر من 8 ميجابايت.")
