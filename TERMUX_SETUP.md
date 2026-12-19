@@ -20,7 +20,6 @@ pip install -r requirements.txt
 ```bash
 export CHROMIUM_BINARY="$(command -v chromium-browser)"
 export CHROMEDRIVER_PATH="$(command -v chromedriver)"
-export QUREO_BROWSER_ENGINE=selenium
 ```
 
 تأكد من ظهور الإصدارين:
@@ -37,7 +36,6 @@ chromedriver --version
 BOT_TOKEN=ضع_توكن_البوت
 GEMINI_API_KEY=ضع_مفتاح_Gemini
 GEMINI_TASKS_API_KEY=ضع_مفتاح_Gemini_للمهام
-QUREO_BROWSER_ENGINE=selenium
 CHROME_HEADLESS=1
 ```
 
@@ -47,7 +45,7 @@ CHROME_HEADLESS=1
 python bot.py
 ```
 
-على Termux يختار البوت Selenium تلقائيًا إذا لم تضبط `QUREO_BROWSER_ENGINE`. ويمكن فرضه صراحةً بالقيمة `selenium`.
+يعتمد البوت الآن على Selenium وChromium المحلي في جميع بيئات التشغيل؛ لم يعد يحتاج إلى Playwright.
 
 ## ما نُقل إلى Selenium حاليًا
 - فتح Chromium محليًا.
@@ -58,7 +56,7 @@ python bot.py
 - قراءة مؤشرات التقدم التي تعرضها الصفحة الحالية.
 
 ## ما لم يُنقل بعد
-تنزيل المرفقات، وبعض أدوات الفحص والتحليل المتقدمة التي كانت تعتمد على Playwright. زر اكتشاف الملفات يعرض تنبيهًا واضحًا بدل تشغيل كود Playwright على جلسة Selenium.
+تنزيل مرفقات الدروس لم يُنقل بعد إلى Selenium. زر اكتشاف الملفات يعرض تنبيهًا واضحًا بدل محاولة تشغيل متصفح مختلف.
 
 ## ملاحظات أمان وتشغيل
 - لا ترسل `.env` أو كلمات مرور حساب QUREO إلى أي شخص.
