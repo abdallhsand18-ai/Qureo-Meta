@@ -874,53 +874,34 @@ async def read_platform_progress(page):
  
  
 async def inspect_qureo_session(user_id):
-    """Read-only inspection of the user's already authenticated QUREO browser session."""
+    """Inspect the authenticated local Chromium session through Selenium."""
     session = SESSIONS.get(user_id)
     if not session:
         return None, "لا توجد جلسة QUREO مفتوحة لهذا الحساب. سجّل الدخول من المسار التعليمي أولًا."
-    if session.get("browser_engine") == "selenium":
-        driver = session.get("driver")
-        try:
-            title = await asyncio.to_thread(lambda: driver.title[:160])
-            url = await asyncio.to_thread(lambda: safe_page_url(driver.current_url))
-            body = await asyncio.to_thread(lambda: (driver.find_element("tag name", "body").text or "")[:4500])
-            inputs = await asyncio.to_thread(lambda: len(driver.find_elements("css selector", "input")))
-            info = {
-                "title": title or "بدون عنوان", "url": url,
-                "text": body or "لا يوجد نص ظاهر في الصفحة الحالية.",
-                "inputs": inputs, "files": [],
-                "ready_state": await asyncio.to_thread(lambda: driver.execute_script("return document.readyState")),
-                "course": COURSE_NAMES.get(session.get("selected_course"), "غير محدد"),
-                "platform": session.get("platform_label", "QUREO"),
-                "browser": session.get("browser_name", "Chromium عبر Selenium"),
-            }
-            return info, None
-        except Exception as exc:
-            return None, f"تعذر فحص جلسة Selenium: {type(exc).__name__}: {str(exc)[:300]}"
-    page = session.get("page")
-    if page is None or page.is_closed():
-        return None, "جلسة المتصفح انتهت أو أُغلقت. افتح جلسة QUREO جديدة."
+    driver = session.get("driver")
+    if driver is None:
+        return None, "جلسة Chromium انتهت أو أُغلقت. افتح جلسة QUREO جديدة."
     try:
-        title = (await page.title())[:160]
-        url = safe_page_url(page.url)
-        body = (await page.locator("body").inner_text(timeout=8000))[:4500]
-        inputs = await page.locator("input").count()
-        links = await discover_downloadable_files(page)
-        state = await page.evaluate("() => document.readyState")
-        info = {
-            "title": title or "بدون عنوان",
-            "url": url,
-            "text": body or "لا يوجد نص ظاهر في الصفحة الحالية.",
-            "inputs": inputs,
-            "files": links,
-            "ready_state": state,
+        report = await asyncio.to_thread(lambda: {
+            "title": (driver.title or "")[:160],
+            "url": safe_page_url(driver.current_url),
+            "text": (driver.find_element("tag name", "body").text or "")[:4500],
+            "inputs": len(driver.find_elements("css selector", "input")),
+            "ready_state": driver.execute_script("return document.readyState"),
+        })
+        return {
+            "title": report["title"] or "بدون عنوان",
+            "url": report["url"],
+            "text": report["text"] or "لا يوجد نص ظاهر في الصفحة الحالية.",
+            "inputs": report["inputs"],
+            "files": [],
+            "ready_state": report["ready_state"],
             "course": COURSE_NAMES.get(session.get("selected_course"), "غير محدد"),
             "platform": session.get("platform_label", "QUREO"),
-            "browser": session.get("browser_name", "غير معروف"),
-        }
-        return info, None
+            "browser": session.get("browser_name", "Chromium عبر Selenium"),
+        }, None
     except Exception as exc:
-        return None, f"تعذر فحص جلسة المتصفح: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:300]}"
+        return None, f"تعذر فحص جلسة Chromium: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:300]}"
 
 
 def qassist_keyboard():
@@ -4841,56 +4822,51 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_progress":
         session = SESSIONS.get(update.effective_user.id)
-        selenium_mode = bool(session and session.get("browser_engine") == "selenium")
-        page = session.get("page") if session and not selenium_mode else None
-        driver = session.get("driver") if selenium_mode else None
-        if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
-            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. افتح جلسة جديدة لقراءة التقدم.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+        driver = session.get("driver") if session else None
+        if driver is None:
+            await safe_edit(query, "⚠️ انتهت جلسة Chromium. افتح جلسة جديدة لقراءة التقدم.",
+                reply_markup=main_menu_keyboard(update.effective_user.id))
             return
         try:
-            if selenium_mode:
-                data_progress = await asyncio.to_thread(lambda: driver.execute_script("""
-                    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
-                    const candidates=[];
-                    for(const e of document.querySelectorAll('[role="progressbar"],progress,[aria-valuenow]')){
-                      if(!visible(e))continue;const value=Number(e.getAttribute('aria-valuenow')??e.value),max=Number(e.getAttribute('aria-valuemax')??e.max??100);
-                      if(Number.isFinite(value)&&Number.isFinite(max)&&max>0)candidates.push({value,max,label:(e.getAttribute('aria-label')||e.innerText||'مؤشر تقدم المنصة').trim().slice(0,120)});
-                    }
-                    const text=(document.body?.innerText||'').slice(0,12000);
-                    const percentMatches=[...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%/gi)].map(m=>Number(m[1])).filter(n=>n>=0&&n<=100);
-                    const completedLabels=[...document.querySelectorAll('[aria-checked="true"],[data-completed="true"],.completed,.is-complete')].filter(visible).length;
-                    return {candidates,percentMatches,completedLabels};
-                """))
-            else:
-                data_progress = await read_platform_progress(page)
+            data_progress = await asyncio.to_thread(lambda: driver.execute_script("""
+                const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
+                const candidates=[];
+                for(const e of document.querySelectorAll('[role="progressbar"],progress,[aria-valuenow]')){
+                  if(!visible(e))continue;
+                  const value=Number(e.getAttribute('aria-valuenow')??e.value);
+                  const max=Number(e.getAttribute('aria-valuemax')??e.max??100);
+                  if(Number.isFinite(value)&&Number.isFinite(max)&&max>0)
+                    candidates.push({value,max,label:(e.getAttribute('aria-label')||e.innerText||'مؤشر تقدم المنصة').trim().slice(0,120)});
+                }
+                const text=(document.body?.innerText||'').slice(0,12000);
+                const percentMatches=[...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%/gi)].map(m=>Number(m[1])).filter(n=>n>=0&&n<=100);
+                const completedLabels=[...document.querySelectorAll('[aria-checked="true"],[data-completed="true"],.completed,.is-complete')].filter(visible).length;
+                return {candidates,percentMatches,completedLabels};
+            """))
             indicators = data_progress.get("candidates") or []
             if indicators:
                 best = indicators[0]
                 percent = round((best["value"] / best["max"]) * 100)
                 label = " ".join(str(best.get("label") or "مؤشر تقدم المنصة").split())[:110]
-                detail = f"المصدر: {label}\\nالقيمة التي عرضتها المنصة: {best['value']:g} من {best['max']:g}"
+                detail = f"المصدر: {label}\nالقيمة التي عرضتها المنصة: {best['value']:g} من {best['max']:g}"
                 card = render_verified_progress(percent, detail)
             else:
                 matches = data_progress.get("percentMatches") or []
                 if matches:
-                    percent = matches[0]
-                    card = render_verified_progress(
-                        percent,
-                        "قراءة نسبة ظاهرة في نص الصفحة؛ لم يظهر عنصر progressbar صريح. راجع صفحة المنصة للتأكيد."
-                    )
+                    card = render_verified_progress(matches[0],
+                        "قراءة نسبة ظاهرة في نص الصفحة؛ لم يظهر عنصر progressbar صريح. راجع صفحة المنصة للتأكيد.")
                 else:
-                    card = render_verified_progress(
-                        None,
-                        "لم أجد مؤشرًا رقميًا واضحًا في الصفحة الحالية. افتح صفحة المادة أو لوحة الإنجاز داخل المنصة ثم أعد الفحص."
-                    )
+                    card = render_verified_progress(None,
+                        "لم أجد مؤشرًا رقميًا واضحًا في الصفحة الحالية. افتح صفحة المادة أو لوحة الإنجاز داخل المنصة ثم أعد الفحص.")
             completed = int(data_progress.get("completedLabels") or 0)
-            card += f"\n\\n🏷️ عناصر تحمل علامة مكتمل في الصفحة الحالية: {completed}"
-            card += "\n\\n⚠️ هذا فحص للصفحة المفتوحة فقط، وليس إجمالي فصول الحساب."
+            card += f"\n\n🏷️ عناصر تحمل علامة مكتمل في الصفحة الحالية: {completed}"
+            card += "\n\n⚠️ هذا فحص للصفحة المفتوحة فقط، وليس إجمالي فصول الحساب."
             await safe_edit(query, card[:3900], reply_markup=qassist_keyboard(), parse_mode="Markdown")
         except Exception as exc:
             await notify_admin_diagnostic(context.bot, "قراءة تقدم المنصة", exc,
                 state="تعذر استخراج مؤشر التقدم من الصفحة")
-            await safe_edit(query, "⚠️ تعذر قراءة التقدم من الصفحة الحالية. تم تسجيل التشخيص للإدارة.", reply_markup=qassist_keyboard())
+            await safe_edit(query, "⚠️ تعذر قراءة التقدم من الصفحة الحالية. تم تسجيل التشخيص للإدارة.",
+                reply_markup=qassist_keyboard())
         return
 
     if data == "qassist_check":
@@ -4941,45 +4917,23 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_reload":
         session = SESSIONS.get(update.effective_user.id)
-        if session and session.get("browser_engine") == "selenium":
-            driver = session.get("driver")
-            if driver is None:
-                await safe_edit(query, "انتهت جلسة Chromium. سجّل الدخول من جديد.", reply_markup=main_menu_keyboard(update.effective_user.id))
-                return
-            try:
-                await safe_edit(query, "⏳ Chromium يحدّث الصفحة الحالية...")
-                await asyncio.to_thread(driver.refresh)
-                await asyncio.to_thread(lambda: driver.execute_script("return document.readyState"))
-                info, error = await inspect_qureo_session(update.effective_user.id)
-                if error:
-                    await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
-                else:
-                    await safe_edit(query, f"✅ تم تحديث الصفحة.\\nالعنوان: {info['title']}\\nحالة التحميل: {info['ready_state']}", reply_markup=qassist_keyboard())
-            except Exception as exc:
-                await safe_edit(query, "⚠️ تعذر تحديث الصفحة: " + redact_diagnostic_text(str(exc))[:600], reply_markup=qassist_keyboard())
-            return
-        page = session.get("page") if session else None
-        if page is None or page.is_closed():
-            await safe_edit(query, "انتهت جلسة المتصفح. سجّل الدخول إلى QUREO من جديد.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+        driver = session.get("driver") if session else None
+        if driver is None:
+            await safe_edit(query, "انتهت جلسة Chromium. سجّل الدخول من جديد.",
+                reply_markup=main_menu_keyboard(update.effective_user.id))
             return
         try:
-            await safe_edit(query, "⏳ مساعد QUREO يحدّث الصفحة الحالية...")
-            await page.reload(wait_until="domcontentloaded", timeout=60000)
-            await page.wait_for_timeout(1800)
+            await safe_edit(query, "⏳ Chromium يحدّث الصفحة الحالية...")
+            await asyncio.to_thread(driver.refresh)
             info, error = await inspect_qureo_session(update.effective_user.id)
             if error:
                 await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
-                return
-            session["download_items"] = info["files"]
-            await safe_edit(query,
-                f"✅ تم تحديث الصفحة.\nالعنوان: {info['title']}\n"
-                f"حالة التحميل: {info['ready_state']}\nملفات الدروس المكتشفة: {len(info['files'])}",
-                reply_markup=qassist_keyboard())
+            else:
+                await safe_edit(query,
+                    f"✅ تم تحديث الصفحة.\nالعنوان: {info['title']}\nحالة التحميل: {info['ready_state']}",
+                    reply_markup=qassist_keyboard())
         except Exception as exc:
-            await notify_admin_diagnostic(context.bot, "مساعد QUREO - تحديث الصفحة", exc,
-                state="تعذر تحديث صفحة جلسة المستخدم")
-            await safe_edit(query,
-                f"⚠️ تعذر تحديث الصفحة: {type(exc).__name__}. راجع تقرير الإدارة.",
+            await safe_edit(query, "⚠️ تعذر تحديث الصفحة: " + redact_diagnostic_text(str(exc))[:600],
                 reply_markup=qassist_keyboard())
         return
 
