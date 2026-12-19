@@ -4804,7 +4804,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
         f"🎟️ نوع الحساب: {'👑 VIP المميز' if is_vip_user(update.effective_user.id) else 'عادي'}\n"
         "🎓 تعلّم بذكاء • 📘 أنشئ بحثك • 📂 استلم ملفاتك\n"
-        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇\n\n"\n        f"{queue_status}\n\n🔐 تنبيه الخصوصية: يتم تسجيل نشاطك ورسائلك المرسلة للبوت وردوده لأغراض الدعم، ويمكن للمسؤول مراجعة سجل المحادثة. لا ترسل كلمات مرور أو بيانات حساسة.",
+        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇\n\n"
+        f"{queue_status}\n\n🔐 تنبيه الخصوصية: يتم تسجيل نشاطك ورسائلك المرسلة للبوت وردوده لأغراض الدعم، ويمكن للمسؤول مراجعة سجل المحادثة. لا ترسل كلمات مرور أو بيانات حساسة.",
         reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None),
         parse_mode="Markdown",
     )
