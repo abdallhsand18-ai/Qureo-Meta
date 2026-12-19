@@ -43,7 +43,7 @@ class FakeDriver:
         return {"blocked": False}
 
     def find_elements(self, by, selector):
-        if "textarea:visible" in selector:
+        if "textarea" in selector:
             return [self.text_element]
         return []
 
