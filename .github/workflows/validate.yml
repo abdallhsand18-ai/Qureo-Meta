@@ -19,9 +19,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt && python -m pip check
       - name: Compile bot
-        run: python -m py_compile bot.py lesson_solver.py database.py tests/test_database.py
+        run: python -m py_compile bot.py database.py selenium_browser.py selenium_login.py selenium_runtime.py selenium_lesson_solver.py tests/test_database.py tests/test_selenium_lesson_solver.py
       - name: Verify runtime imports
-        run: python -c "from importlib.metadata import version; import bot, database, lesson_solver, telegram, psycopg, redis.asyncio; from playwright.async_api import async_playwright; print('bot, database, lesson solver, Redis, PostgreSQL, Telegram and Playwright imports OK'); print('python-telegram-bot', version('python-telegram-bot')); print('Playwright', version('playwright')); print('psycopg', version('psycopg')); print('redis', version('redis'))"
+        run: python -c "from importlib.metadata import version; import bot, database, selenium_browser, selenium_login, selenium_runtime, selenium_lesson_solver, telegram, psycopg, redis.asyncio; print('bot, database, Selenium, Redis, PostgreSQL and Telegram imports OK'); print('selenium', version('selenium')); print('python-telegram-bot', version('python-telegram-bot')); print('psycopg', version('psycopg')); print('redis', version('redis'))"
 
       - name: Run lesson solver unit tests
         run: python -m unittest discover -s tests -v
