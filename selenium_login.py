@@ -38,12 +38,43 @@ def _find_login_fields(driver, timeout: int = 25):
                         driver.switch_to.frame(frame)
                     username = None
                     password = None
-                    for selector in ("#student_id", "input[name='student_id']", "input[autocomplete='username']", "input[type='text']", "input[type='email']"):
+                    # QUREO and SPX do not necessarily use the same field IDs.
+                    # Prefer explicit account identifiers, then inspect visible
+                    # text/email/tel fields and their accessible labels.
+                    selectors = (
+                        "#student_id", "input[name='student_id']",
+                        "input[autocomplete='username']",
+                        "input[name*='student' i]", "input[id*='student' i]",
+                        "input[name*='user' i]", "input[id*='user' i]",
+                        "input[type='text']", "input[type='email']", "input[type='tel']",
+                    )
+                    for selector in selectors:
                         found = driver.find_elements(By.CSS_SELECTOR, selector)
                         username = next((x for x in found if x.is_displayed() and x.is_enabled()), None)
                         if username:
                             break
-                    found = driver.find_elements(By.CSS_SELECTOR, "#password, input[type='password']")
+                    if username is None:
+                        candidates = driver.find_elements(
+                            By.CSS_SELECTOR,
+                            "input:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button'])"
+                        )
+                        hints = ("student", "user", "email", "account", "login", "id",
+                                 "طالب", "مستخدم", "بريد", "حساب", "كود")
+                        for candidate in candidates:
+                            try:
+                                hint = " ".join(str(candidate.get_attribute(k) or "") for k in
+                                                ("name", "id", "placeholder", "aria-label", "autocomplete")).lower()
+                                if candidate.is_displayed() and candidate.is_enabled() and (
+                                    not hint or any(word in hint for word in hints)
+                                ):
+                                    username = candidate
+                                    break
+                            except StaleElementReferenceException:
+                                continue
+                    found = driver.find_elements(
+                        By.CSS_SELECTOR,
+                        "#password, input[type='password'], input[autocomplete='current-password']"
+                    )
                     password = next((x for x in found if x.is_displayed() and x.is_enabled()), None)
                     if username and password:
                         return username, password, frame
