@@ -45,7 +45,7 @@ CHROME_HEADLESS=1
 python bot.py
 ```
 
-يعتمد البوت الآن على Selenium وChromium المحلي في جميع بيئات التشغيل؛ لم يعد يحتاج إلى Playwright.
+يعتمد البوت الآن على Selenium وChromium المحلي في جميع بيئات التشغيل.
 
 ## ما نُقل إلى Selenium حاليًا
 - فتح Chromium محليًا.
