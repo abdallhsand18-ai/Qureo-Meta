@@ -1,7 +1,7 @@
 """Per-user Selenium runtime with encrypted-state payload compatibility.
 
-The caller owns encryption/database persistence. This module only converts the
-existing Playwright storage_state shape to/from Selenium cookies and web storage.
+The caller owns encryption/database persistence. This module converts the
+legacy saved browser-state shape to/from Selenium cookies and web storage.
 """
 from __future__ import annotations
 
