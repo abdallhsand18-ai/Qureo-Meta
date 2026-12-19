@@ -32,7 +32,7 @@ import http.client
 import concurrent.futures
 
 # Browser policy: use local Chromium + ChromeDriver through Selenium only.
-# No Playwright package or cloud-browser service is required.
+# Browser automation uses Selenium with the system Chromium binary.
 
 import re
 import secrets
