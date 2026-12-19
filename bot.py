@@ -91,8 +91,6 @@ SPX = "https://egy.app.spx-learning-square.com/login"
 # Keep live browser sessions in memory only.
 # Passwords are never written to files, databases, or logs.
 SESSIONS: Dict[int, Dict[str, Any]] = {}
-BROWSER_CONTEXT_USERS: Dict[int, int] = {}
-BROWSER_CONTEXT_PAGES: Dict[int, Any] = {}
 BRAND_PHOTO_FILE_IDS: Dict[str, str] = {}
 CHANNEL_VIDEO_FILES: Dict[int, str] = {}
 BOT_STARTED_AT = datetime.now(timezone.utc)
