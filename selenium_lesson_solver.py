@@ -54,7 +54,7 @@ const clean=s=>(s||'').replace(/\s+/g,' ').trim();
 const title=document.title||'',heads=[...document.querySelectorAll('h1,h2,h3')].filter(vis).map(e=>clean(e.innerText));
 if(/اختبار|امتحان|تقييم|exam|assessment|quiz|final test/i.test(title+' '+location.pathname+' '+heads.join(' ')))
  return {blocked:true,title,questions:[]};
-const sels={radio:'input[type="radio"]',checkbox:'input[type="checkbox"]',
+const sels={radio:'input[type="radio"],[role="radio"]',checkbox:'input[type="checkbox"],[role="checkbox"]',
  text:'input:not([type="hidden"]):not([type="password"]):not([type="submit"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]),textarea,[contenteditable="true"]',
  select:'select'};
 const nodes={};for(const k in sels)nodes[k]=[...document.querySelectorAll(sels[k])].filter(vis);
@@ -166,8 +166,8 @@ def _prompt_for(snapshot, feedback=""):
 
 def _visible_elements(driver, kind):
     selectors = {
-        "radio": "input[type='radio']",
-        "checkbox": "input[type='checkbox']",
+        "radio": "input[type='radio'],[role='radio']",
+        "checkbox": "input[type='checkbox'],[role='checkbox']",
         "text": "input:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button']):not([type='radio']):not([type='checkbox']),textarea,[contenteditable='true']",
         "select": "select",
     }
@@ -201,7 +201,12 @@ def _apply(driver, questions, answers):
             element = _visible_elements(driver, kind)[index]
             action = answer.get("action")
             if action == "choose" and kind in ("radio", "checkbox"):
-                if not element.is_selected():
+                tag_role = (element.get_attribute("role") or "").lower()
+                if tag_role in ("radio", "checkbox"):
+                    checked = (element.get_attribute("aria-checked") or "").lower() == "true"
+                else:
+                    checked = element.is_selected()
+                if not checked:
                     element.click()
                 done += 1
             elif action == "fill" and kind == "text":
