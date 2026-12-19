@@ -1186,7 +1186,7 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
     try:
         await page.wait_for_load_state("load", timeout=18000)
         wait_notes.append("حدث load")
-    except PlaywrightTimeoutError:
+    except TimeoutError:
         wait_notes.append("انتهت مهلة load؛ سيتم تقييم المستند والسكربتات دون انتظار الشبكة بلا نهاية")
 
     try:
@@ -1194,7 +1194,7 @@ async def wait_for_application_assets(page, diagnostics, settle_ms=2500):
             "() => document.readyState === 'complete'",
             timeout=7000,
         )
-    except PlaywrightTimeoutError:
+    except TimeoutError:
         wait_notes.append("المستند لم يصل إلى complete خلال المهلة")
 
     await page.wait_for_timeout(min(settle_ms, 2200))
@@ -3179,7 +3179,7 @@ def gemini_text(prompt: str, max_tokens: int = 1600, api_key: str | None = None)
                 data = json.loads(response.read().decode("utf-8"))
             candidates = data.get("candidates") or []
             parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
-            answer = "\\n".join(p.get("text", "") for p in parts if p.get("text"))
+            answer = "\n".join(p.get("text", "") for p in parts if p.get("text"))
             if not answer.strip():
                 raise RuntimeError(f"النموذج {model} لم يُرجع نصًا.")
             if model != GEMINI_MODEL:
@@ -4661,8 +4661,8 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
                 f"عدد ملفات JavaScript: {len(report.get('scripts') or [])}\\n"
                 f"النص الظاهر: {report.get('text') or 'لا يوجد نص ظاهر'}\\n\\n"
                 "استجابات ملفات JavaScript من سجل Chromium:\\n"
-                + ("\\n".join(resource_lines) if resource_lines else "لم يسجل Chromium استجابات ملفات JavaScript.")
-                + "\\n\\n"
+                + ("\n".join(resource_lines) if resource_lines else "لم يسجل Chromium استجابات ملفات JavaScript.")
+                + "\n\\n"
                 + (
                     "⚠️ ظهرت ملفات JavaScript بحالات HTTP فاشلة."
                     if bad else
@@ -5564,8 +5564,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         "لم أجد مؤشرًا رقميًا واضحًا في الصفحة الحالية. افتح صفحة المادة أو لوحة الإنجاز داخل المنصة ثم أعد الفحص."
                     )
             completed = int(data_progress.get("completedLabels") or 0)
-            card += f"\\n\\n🏷️ عناصر تحمل علامة مكتمل في الصفحة الحالية: {completed}"
-            card += "\\n\\n⚠️ هذا فحص للصفحة المفتوحة فقط، وليس إجمالي فصول الحساب."
+            card += f"\n\\n🏷️ عناصر تحمل علامة مكتمل في الصفحة الحالية: {completed}"
+            card += "\n\\n⚠️ هذا فحص للصفحة المفتوحة فقط، وليس إجمالي فصول الحساب."
             await safe_edit(query, card[:3900], reply_markup=qassist_keyboard(), parse_mode="Markdown")
         except Exception as exc:
             await notify_admin_diagnostic(context.bot, "قراءة تقدم المنصة", exc,
@@ -5915,7 +5915,7 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
             context.user_data["broadcast_text"] = value
             context.user_data["admin_action"] = "broadcast_confirm"
             await message.reply_text(
-                "👀 معاينة الإعلان:\\n\\n" + value + "\\n\\nهل تريد إرساله للمستخدمين النشطين؟",
+                "👀 معاينة الإعلان:\\n\\n" + value + "\n\\nهل تريد إرساله للمستخدمين النشطين؟",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("✅ تأكيد الإرسال", callback_data="admin_broadcast_confirm")],
                     [InlineKeyboardButton("❌ إلغاء", callback_data="admin_cancel_input")]
@@ -6189,7 +6189,7 @@ async def login_to_qureo(
         if not result.get("ok"):
             details = result.get("reason", "لم يتم تأكيد تسجيل الدخول.")
             if result.get("body"):
-                details += "\\nالنص الظاهر: " + str(result["body"])[:900]
+                details += "\nالنص الظاهر: " + str(result["body"])[:900]
             await asyncio.to_thread(close_selenium_session, driver)
             return {
                 "ok": False,
