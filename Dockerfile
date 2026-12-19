@@ -3,7 +3,10 @@ FROM python:3.14-slim
 ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     QUREO_DATA_DIR=/tmp/qureo_meta \
-    QUREO_DOWNLOAD_DIR=/tmp/qureo_meta/downloads
+    QUREO_DOWNLOAD_DIR=/tmp/qureo_meta/downloads \
+    CHROMIUM_BINARY=/usr/bin/chromium \
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
+    CHROME_HEADLESS=1
 
 WORKDIR /app
 
