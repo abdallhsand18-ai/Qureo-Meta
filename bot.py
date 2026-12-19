@@ -1537,6 +1537,25 @@ async def inspect_qureo_session(user_id):
     session = SESSIONS.get(user_id)
     if not session:
         return None, "لا توجد جلسة QUREO مفتوحة لهذا الحساب. سجّل الدخول من المسار التعليمي أولًا."
+    if session.get("browser_engine") == "selenium":
+        driver = session.get("driver")
+        try:
+            title = await asyncio.to_thread(lambda: driver.title[:160])
+            url = await asyncio.to_thread(lambda: safe_page_url(driver.current_url))
+            body = await asyncio.to_thread(lambda: (driver.find_element("tag name", "body").text or "")[:4500])
+            inputs = await asyncio.to_thread(lambda: len(driver.find_elements("css selector", "input")))
+            info = {
+                "title": title or "بدون عنوان", "url": url,
+                "text": body or "لا يوجد نص ظاهر في الصفحة الحالية.",
+                "inputs": inputs, "files": [],
+                "ready_state": await asyncio.to_thread(lambda: driver.execute_script("return document.readyState")),
+                "course": COURSE_NAMES.get(session.get("selected_course"), "غير محدد"),
+                "platform": session.get("platform_label", "QUREO"),
+                "browser": session.get("browser_name", "Chromium عبر Selenium"),
+            }
+            return info, None
+        except Exception as exc:
+            return None, f"تعذر فحص جلسة Selenium: {type(exc).__name__}: {str(exc)[:300]}"
     page = session.get("page")
     if page is None or page.is_closed():
         return None, "جلسة المتصفح انتهت أو أُغلقت. افتح جلسة QUREO جديدة."
@@ -5348,6 +5367,23 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_lessons":
         session = SESSIONS.get(update.effective_user.id)
+        if session and session.get("browser_engine") == "selenium":
+            driver = session.get("driver")
+            if driver is None:
+                await safe_edit(query, "⚠️ انتهت جلسة Chromium. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id))
+                return
+            try:
+                items = await asyncio.to_thread(selenium_discover_lessons, driver)
+                session["course_items"] = items
+                if not items:
+                    await safe_edit(query, "لم أجد فصولًا أو دروسًا ظاهرة. افتح قائمة المحتوى داخل المنصة ثم حدّث القائمة.", reply_markup=qassist_keyboard())
+                    return
+                rows = [[InlineKeyboardButton(f"📖 {i + 1}. {(item.get('label') or f'درس {i + 1}')[:48]}", callback_data=f"qnav:{i}")] for i, item in enumerate(items)]
+                rows.extend([[InlineKeyboardButton("🔄 تحديث قائمة الدروس", callback_data="qassist_lessons")], [InlineKeyboardButton("↩️ رجوع للمساعد", callback_data="qassist_home")]])
+                await safe_edit(query, f"📚 تم اكتشاف {len(items)} عنصرًا تعليميًا ظاهرًا. اختر الفصل أو الدرس:", reply_markup=InlineKeyboardMarkup(rows))
+            except Exception as exc:
+                await safe_edit(query, "⚠️ تعذر اكتشاف الدروس: " + redact_diagnostic_text(str(exc))[:700], reply_markup=qassist_keyboard())
+            return
         page = session.get("page") if session else None
         if page is None or page.is_closed():
             await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
@@ -5385,12 +5421,21 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             index = int(data.split(":", 1)[1])
             items = session.get("course_items", []) if session else []
-            if page is None or page.is_closed():
-                raise LessonSolverError("انتهت جلسة المتصفح. سجّل الدخول مجددًا.")
-            if index < 0 or index >= len(items):
-                raise LessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
-            await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
-            await open_lesson(page, items[index])
+            if session and session.get("browser_engine") == "selenium":
+                driver = session.get("driver")
+                if driver is None:
+                    raise SeleniumLessonSolverError("انتهت جلسة Chromium. سجّل الدخول مجددًا.")
+                if index < 0 or index >= len(items):
+                    raise SeleniumLessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
+                await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
+                await asyncio.to_thread(selenium_open_lesson, driver, items[index])
+            else:
+                if page is None or page.is_closed():
+                    raise LessonSolverError("انتهت جلسة المتصفح. سجّل الدخول مجددًا.")
+                if index < 0 or index >= len(items):
+                    raise LessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
+                await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
+                await open_lesson(page, items[index])
             session["course_items"] = []
             info, error = await inspect_qureo_session(update.effective_user.id)
             if error:
@@ -5414,8 +5459,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = update.effective_user.id
         user_is_vip = is_vip_user(user_id)
         session = SESSIONS.get(user_id)
-        page = session.get("page") if session else None
-        if page is None or page.is_closed():
+        selenium_mode = bool(session and session.get("browser_engine") == "selenium")
+        page = session.get("page") if session and not selenium_mode else None
+        driver = session.get("driver") if selenium_mode else None
+        if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
             await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
             return
 
@@ -5437,19 +5484,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await safe_edit(query, "👑 دورك الآن بأولوية VIP؛ جاري تجهيز محرك الحل..." if user_is_vip else "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
             await wait_for_solve_turn(queue_item)
             session = SESSIONS.get(user_id)
-            page = session.get("page") if session else None
-            if page is None or page.is_closed():
+            selenium_mode = bool(session and session.get("browser_engine") == "selenium")
+            page = session.get("page") if session and not selenium_mode else None
+            driver = session.get("driver") if selenium_mode else None
+            if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
                 await safe_edit(query, "⚠️ انتهت جلسة المتصفح قبل وصول دورك. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
                 return
             await safe_edit(query, "🧠 جاء دورك! Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
             try:
-                result = await solve_activity(
-                    page,
-                    lambda prompt, max_tokens: gemini_text(
-                        prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
-                    ),
-                    max_attempts=2,
-                )
+                gemini_callable = lambda prompt, max_tokens: gemini_text(prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY)
+                if selenium_mode:
+                    result = await asyncio.to_thread(selenium_solve_activity, driver, gemini_callable, 2)
+                else:
+                    result = await solve_activity(page, gemini_callable, max_attempts=2)
                 status = result.get("status", "unknown")
                 title = result.get("title") or "الدرس الحالي"
                 if status == "verified":
@@ -5485,12 +5532,28 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_progress":
         session = SESSIONS.get(update.effective_user.id)
-        page = session.get("page") if session else None
-        if page is None or page.is_closed():
+        selenium_mode = bool(session and session.get("browser_engine") == "selenium")
+        page = session.get("page") if session and not selenium_mode else None
+        driver = session.get("driver") if selenium_mode else None
+        if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
             await safe_edit(query, "⚠️ انتهت جلسة المتصفح. افتح جلسة جديدة لقراءة التقدم.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
             return
         try:
-            data_progress = await read_platform_progress(page)
+            if selenium_mode:
+                data_progress = await asyncio.to_thread(lambda: driver.execute_script("""
+                    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
+                    const candidates=[];
+                    for(const e of document.querySelectorAll('[role="progressbar"],progress,[aria-valuenow]')){
+                      if(!visible(e))continue;const value=Number(e.getAttribute('aria-valuenow')??e.value),max=Number(e.getAttribute('aria-valuemax')??e.max??100);
+                      if(Number.isFinite(value)&&Number.isFinite(max)&&max>0)candidates.push({value,max,label:(e.getAttribute('aria-label')||e.innerText||'مؤشر تقدم المنصة').trim().slice(0,120)});
+                    }
+                    const text=(document.body?.innerText||'').slice(0,12000);
+                    const percentMatches=[...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%/gi)].map(m=>Number(m[1])).filter(n=>n>=0&&n<=100);
+                    const completedLabels=[...document.querySelectorAll('[aria-checked="true"],[data-completed="true"],.completed,.is-complete')].filter(visible).length;
+                    return {candidates,percentMatches,completedLabels};
+                """))
+            else:
+                data_progress = await read_platform_progress(page)
             indicators = data_progress.get("candidates") or []
             if indicators:
                 best = indicators[0]
