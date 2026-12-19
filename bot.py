@@ -842,37 +842,6 @@ def render_verified_progress(percent=None, detail="لم تعرض المنصة م
     )
 
 
-async def read_platform_progress(page):
-    """Read explicit progress indicators exposed by the currently open page; never infer completion."""
-    return await page.evaluate("""() => {
-      const visible = (el) => {
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
-      };
-      const candidates = [];
-      for (const el of document.querySelectorAll('[role="progressbar"], progress, [aria-valuenow]')) {
-        if (!visible(el)) continue;
-        const raw = el.getAttribute('aria-valuenow') ?? el.value;
-        const max = el.getAttribute('aria-valuemax') ?? el.max ?? 100;
-        const value = Number(raw), maximum = Number(max);
-        if (Number.isFinite(value) && Number.isFinite(maximum) && maximum > 0) {
-          candidates.push({
-            value, max: maximum,
-            label: (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ||
-                    el.innerText || el.parentElement?.innerText || 'مؤشر تقدم المنصة').trim().slice(0, 120)
-          });
-        }
-      }
-      const text = (document.body?.innerText || '').slice(0, 12000);
-      const percentMatches = [...text.matchAll(/(?:التقدم|progress|completed|مكتمل)[^\\n%]{0,45}(\\d{1,3})\\s*%/gi)]
-        .map(m => Number(m[1] || m[2])).filter(n => n >= 0 && n <= 100);
-      const completedLabels = [...document.querySelectorAll('[aria-checked="true"], [data-completed="true"], .completed, .is-complete')]
-        .filter(visible).length;
-      return {candidates, percentMatches, completedLabels, title: document.title || ''};
-    }""")
- 
- 
 async def inspect_qureo_session(user_id):
     """Inspect the authenticated local Chromium session through Selenium."""
     session = SESSIONS.get(user_id)
@@ -918,102 +887,20 @@ def qassist_keyboard():
 
 
 
-async def discover_downloadable_files(page):
-    """Find actual lesson attachments exposed by the currently open page."""
-    found = await page.evaluate("""() => {
-      const out = [];
-      const seen = new Set();
-      const nodes = document.querySelectorAll(
-        'a[href], iframe[src], embed[src], object[data], source[src]'
-      );
-      for (const node of nodes) {
-        const raw = node.href || node.src || node.data || node.getAttribute('href') ||
-                    node.getAttribute('src') || node.getAttribute('data') || '';
-        if (!raw) continue;
-        let url;
-        try { url = new URL(raw, document.baseURI); } catch (_) { continue; }
-        const isBlob = url.protocol === 'blob:' && url.origin === location.origin;
-        if (!isBlob && url.protocol !== 'https:') continue;
-        const label = (node.innerText || node.getAttribute('aria-label') ||
-                       node.getAttribute('title') || node.getAttribute('download') || '')
-                       .trim().replace(/\\s+/g, ' ').slice(0, 100);
-        const downloadName = node.getAttribute('download') || '';
-        const path = url.pathname.toLowerCase();
-        const isFile = /\\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(path)
-                       || Boolean(downloadName)
-                       || (isBlob && /download|file|attachment|document|pdf|تحميل|تنزيل|ملف/i.test(label));
-        if (!isFile) continue;
-        const words = (label + ' ' + path).toLowerCase();
-        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
-        if (seen.has(url.href)) continue;
-        seen.add(url.href);
-        out.push({
-          url: url.href,
-          label: label || downloadName || url.pathname.split('/').pop() || 'ملف درس',
-          kind: isBlob ? 'blob' : 'http'
-        });
-      }
-      for (const entry of performance.getEntriesByType('resource')) {
-        let url;
-        try { url = new URL(entry.name, document.baseURI); } catch (_) { continue; }
-        if (url.protocol !== 'https:' || seen.has(url.href)) continue;
-        if (!/\\.(pdf|docx?|pptx?|xlsx?|csv|zip|rar|7z|jpg|jpeg|png|webp|mp3|mp4|webm)$/i.test(url.pathname)) continue;
-        const words = url.pathname.toLowerCase();
-        if (/(exam|assessment|evaluation|quiz|test|امتحان|اختبار|تقييم)/i.test(words)) continue;
-        seen.add(url.href);
-        out.push({url: url.href, label: url.pathname.split('/').pop() || 'ملف درس'});
-      }
-      return out;
-    }""")
-    candidates = []
-    try:
-        page_origin = await page.evaluate("() => location.origin")
-    except Exception:
-        page_origin = ""
-    for item in found:
-        url = item.get("url", "")
-        try:
-            parsed = urlsplit(url)
-            is_blob = (
-                parsed.scheme == "blob"
-                and bool(page_origin)
-                and url.startswith(f"blob:{page_origin}/")
-            )
-            if is_blob:
-                candidates.append({
-                    "url": url,
-                    "label": str(item.get("label") or "ملف درس")[:100],
-                    "kind": "blob",
-                })
-                continue
-
-            host = (parsed.hostname or "").lower()
-            if parsed.scheme != "https" or not host or parsed.username or parsed.password:
-                continue
-            if host in {"localhost"} or host.endswith(".localhost"):
-                continue
-            try:
-                address = ipaddress.ip_address(host)
-                if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
-                    continue
-            except ValueError:
-                pass
-            candidates.append({
-                "url": url,
-                "label": str(item.get("label") or "ملف درس")[:100],
-                "kind": "http",
-            })
-        except Exception:
-            continue
-    return candidates[:MAX_DISCOVERED_FILES]
-
-
 def safe_download_filename(value, fallback="lesson-file"):
     value = unquote(str(value or "")).replace("\\", "/").split("/")[-1]
     value = re.sub(r"[^\w.() -]+", "_", value, flags=re.UNICODE).strip(" .")
     if not value or value in {".", ".."}:
         value = fallback
     return value[:150]
+
+
+async def send_session_file(query, user_id, file_index):
+    await safe_edit(
+        query,
+        "📥 تنزيل مرفقات الدروس من Chromium المحلي لم يُفعّل بعد. لن أرسل روابط غير متحققة.",
+        reply_markup=session_menu_keyboard(),
+    )
 
 
 async def send_session_file(query, user_id, file_index):
@@ -4673,7 +4560,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_edit(query,
             "🤖 مساعد QUREO والثقافة المالية\n\n"
             "افتح قائمة الدروس، اختر الدرس، ثم استخدم محرك Gemini لحل التدريبات الظاهرة والتحقق من رد المنصة. "
-            "تقدر كمان تفحص تقدمك الحقيقي وتبحث عن ملفات الدروس وتحملها. "
+            "تقدر كمان تفحص تقدمك الحقيقي وتراجع الصفحة الحالية. "
             "المساعد مخصص لأنشطة الدروس، ويستبعد الاختبارات والتقييمات.",
             reply_markup=qassist_keyboard())
         return
@@ -4940,34 +4827,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "scan_files":
         session = SESSIONS.get(update.effective_user.id)
         if not session:
-            await safe_edit(query, "لا توجد جلسة QUREO مفتوحة. سجّل الدخول أولًا.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+            await safe_edit(query, "لا توجد جلسة QUREO مفتوحة. سجّل الدخول أولًا.",
+                reply_markup=main_menu_keyboard(update.effective_user.id))
             return
-        if session.get("browser_engine") == "selenium":
-            await safe_edit(query, "🗂️ اكتشاف روابط الملفات من Chromium المحلي قيد النقل. تم تشغيل تسجيل الدخول والدروس والتدريبات عبر Selenium، لكن تنزيل المرفقات لم يُفعّل بعد حتى لا نرسل روابط غير متحققة.", reply_markup=session_menu_keyboard())
-            return
-        try:
-            items = await discover_downloadable_files(session["page"])
-            session["download_items"] = items
-            if not items:
-                await safe_edit(
-                    query,
-                    "لم أجد روابط ملفات دروس مباشرة في الصفحة المفتوحة حاليًا.\n"
-                    "لم أخمّن روابط أو مسارات غير موجودة. نحتاج فحص صفحة الدرس الفعلية بعد فتحها.",
-                    reply_markup=session_menu_keyboard(),
-                )
-                return
-            buttons = []
-            for index, item in enumerate(items):
-                label = item.get("label", "ملف درس").strip()[:38] or f"ملف {index + 1}"
-                buttons.append([InlineKeyboardButton(f"📥 {index + 1}. {label}", callback_data=f"download_file:{index}")])
-            buttons.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="scan_files")])
-            buttons.append([InlineKeyboardButton("↩️ القائمة الرئيسية", callback_data="session_home")])
-            await safe_edit(query, f"╔══ 🗂️ مستودع ملفات الدرس ══╗\n\nالملفات المكتشفة: {len(items)}\nاختر ملفًا للتحقق منه وإرساله:", reply_markup=InlineKeyboardMarkup(buttons))
-        except Exception as exc:
-            logger.exception("Could not scan lesson links")
-            await notify_admin_diagnostic(context.bot, "فحص ملفات الدرس", exc,
-                state="تعذر فحص موارد صفحة الدرس")
-            await safe_edit(query, "تعذر فحص الصفحة حاليًا. تم إرسال تقرير للإدارة، حاول لاحقًا.", reply_markup=session_menu_keyboard())
+        await safe_edit(
+            query,
+            "🗂️ اكتشاف وتنزيل مرفقات الدروس عبر Chromium المحلي لم يُفعّل بعد. "
+            "تسجيل الدخول واستكشاف الدروس والتدريبات تعمل عبر Selenium.",
+            reply_markup=session_menu_keyboard(),
+        )
         return
 
     if data.startswith("download_file:"):
@@ -5376,19 +5244,9 @@ async def credential_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     if context.user_data.get("course") == "course_finance"
                     else "QUREO"
                 )
-                live_session = SESSIONS.get(user_id)
-                discovered = []
-                if live_session and live_session.get("page"):
-                    try:
-                        discovered = await discover_downloadable_files(live_session["page"])
-                        live_session["download_items"] = discovered
-                    except Exception as scan_error:
-                        logger.warning("Initial QUREO file scan failed: %s", type(scan_error).__name__)
-                login_markup = session_files_keyboard(discovered) if discovered else session_menu_keyboard()
+                login_markup = session_menu_keyboard()
                 login_note = (
-                    f"\n\n📥 تم العثور على {len(discovered)} ملف/ملفات درس جاهزة للتحميل."
-                    if discovered else
-                    "\n\nلم تظهر ملفات مباشرة في الصفحة الأولى. افتح صفحة الدرس ثم اضغط «البحث عن ملفات الدروس وتحميلها»."
+                    "\\n\\n📚 تقدر تستكشف الفصول وتحل تدريبات الدرس من مساعد QUREO."
                 )
                 await send_brand_photo(
                     status_message,
