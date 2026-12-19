@@ -1,4 +1,5 @@
 python-telegram-bot==22.8
+selenium>=4.25,<5
 playwright==1.66.0
 reportlab==5.1.3
 arabic-reshaper==3.0.0
