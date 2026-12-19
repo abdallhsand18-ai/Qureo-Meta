@@ -232,7 +232,27 @@ def login_with_driver(driver, username: str, password: str,
                     stage = "تعذر اختيار Learning Login: " + str(ai_result.get("reason") or click_result.get("reason", "unknown"))
 
         stage = "البحث عن حقول تسجيل الدخول"
-        user_field, pass_field, frame_path = _find_login_fields(driver, timeout=timeout)
+        user_field, pass_field, frame_path = _find_login_fields(driver, timeout=8 if "qureo.education" in urlsplit(entry_url).hostname else timeout)
+
+        # A click can be accepted by the browser without navigating (some QUREO
+        # portal cards use custom JavaScript handlers). If the login form did
+        # not actually appear, ask Gemini for a second, constrained navigation
+        # decision and then scan again.
+        if (user_field is None or pass_field is None) and "qureo.education" in urlsplit(entry_url).hostname:
+            stage = "إعادة اختيار Learning Login بمساعدة Gemini"
+            ai_result = _gemini_choose_learning_entry(driver)
+            if ai_result.get("clicked"):
+                time.sleep(5)
+                try:
+                    handles = driver.window_handles
+                    if len(handles) > 1:
+                        driver.switch_to.window(handles[-1])
+                except WebDriverException:
+                    pass
+                user_field, pass_field, frame_path = _find_login_fields(driver, timeout=timeout)
+            else:
+                stage = "تعذر فتح نموذج Learning Login: " + str(ai_result.get("reason", "Gemini لم يحدد اختيارًا مناسبًا"))
+
         if user_field is None or pass_field is None:
             text = _visible_text(driver)
             return {
