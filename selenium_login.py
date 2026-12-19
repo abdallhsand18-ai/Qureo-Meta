@@ -124,7 +124,7 @@ def _gemini_choose_learning_entry(driver):
       const norm=s=>(s||'').replace(/\\s+/g,' ').trim().slice(0,180);
       const nodes=[...document.querySelectorAll('a,button,[role="button"],[onclick]')].filter(vis);
       return nodes.map((e,i)=>({index:i,text:norm(e.innerText||e.textContent||e.getAttribute('aria-label')),
-        href:e.tagName==='A'?(e.href||''):'',tag:e.tagName}))
+        tag:e.tagName}))
         .filter(x=>x.text).slice(0,35);
     """)
     if not candidates:
