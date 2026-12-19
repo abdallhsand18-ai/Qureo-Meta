@@ -134,7 +134,20 @@ def restore_browser_state(driver, state: dict, origin_url: str):
         if not isinstance(cookie, dict):
             continue
         item = dict(cookie)
-        item.pop("sameSite", None) if item.get("sameSite") not in ("Strict", "Lax", "None") else None
+        # Playwright storage_state uses "expires" (float); Selenium expects
+        # "expiry" (integer). Drop browser-internal fields Selenium rejects.
+        expires = item.pop("expires", None)
+        if expires is not None:
+            try:
+                expires = int(expires)
+                if expires > 0:
+                    item["expiry"] = expires
+            except (TypeError, ValueError, OverflowError):
+                pass
+        for unsupported in ("partitionKey", "sourceScheme", "sourcePort", "sameParty", "priority", "hostOnly", "session"):
+            item.pop(unsupported, None)
+        if item.get("sameSite") not in ("Strict", "Lax", "None"):
+            item.pop("sameSite", None)
         try:
             driver.add_cookie(item)
             restored += 1
