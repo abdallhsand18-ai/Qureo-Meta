@@ -8,16 +8,15 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libatomic1 fonts-noto-core fonts-dejavu-core fonts-liberation2 \
+    && apt-get install -y --no-install-recommends ca-certificates libatomic1 chromium chromium-driver fonts-noto-core fonts-dejavu-core fonts-liberation2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -m pip check
-RUN python -m playwright install --with-deps chromium
 
 COPY . .
-RUN python -m py_compile bot.py lesson_solver.py database.py \
+RUN python -m py_compile bot.py database.py selenium_browser.py selenium_login.py selenium_runtime.py selenium_lesson_solver.py \
     && mkdir -p /tmp/qureo_meta/downloads
 
 CMD ["python", "bot.py"]
