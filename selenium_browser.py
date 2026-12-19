@@ -134,7 +134,7 @@ def restore_browser_state(driver, state: dict, origin_url: str):
         if not isinstance(cookie, dict):
             continue
         item = dict(cookie)
-        # Playwright storage_state uses "expires" (float); Selenium expects
+        # Older saved browser profiles may use "expires" (float); Selenium expects
         # "expiry" (integer). Drop browser-internal fields Selenium rejects.
         expires = item.pop("expires", None)
         if expires is not None:
