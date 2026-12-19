@@ -74,23 +74,29 @@ def login_with_driver(driver, username: str, password: str,
             # The portal selector may render its choices as nested divs rather
             # than semantic buttons/links. Find the visible label, then click
             # its nearest interactive ancestor (or the label itself).
-            clicked = driver.execute_script("""
-                const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-                const labels = ['go to learning login', 'انتقل إلى تسجيل الدخول للتعلم',
-                                'انتقل إلى تسجيل الدخول للتعلّم'];
-                const nodes = [...document.querySelectorAll('body *')];
-                const match = nodes.find(el => {
+            click_result = driver.execute_script("""
+                const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                const label = 'go to learning login';
+                const nodes = [...document.querySelectorAll('body *')].filter(el => {
+                    const r = el.getBoundingClientRect();
                     const t = norm(el.innerText || el.textContent);
-                    return t && labels.some(label => t === norm(label) || (t.includes(norm(label)) && t.length < 180));
+                    return r.width > 0 && r.height > 0 && t.includes(label) && t.length < 220;
                 });
-                if (!match) return false;
+                nodes.sort((a, b) =>
+                    norm(a.innerText || a.textContent).length -
+                    norm(b.innerText || b.textContent).length
+                );
+                const match = nodes[0];
+                if (!match) return {clicked:false, reason:'learning-login label not found'};
                 const target = match.closest('a,button,[role="button"],[onclick]') || match;
-                target.scrollIntoView({block: 'center'});
+                const href = target.href || target.getAttribute('href') || '';
+                target.scrollIntoView({block:'center'});
                 target.click();
-                return true;
+                return {clicked:true, tag:target.tagName, href:href,
+                        text:norm(target.innerText || target.textContent).slice(0,160)};
             """)
-            if clicked:
-                time.sleep(3)
+            if click_result and click_result.get("clicked"):
+                time.sleep(4)
                 # Some portal builds open the learning login in a new tab.
                 try:
                     handles = driver.window_handles
@@ -98,6 +104,8 @@ def login_with_driver(driver, username: str, password: str,
                         driver.switch_to.window(handles[-1])
                 except WebDriverException:
                     pass
+            else:
+                stage = "تعذر اختيار Learning Login: " + str((click_result or {}).get("reason", "unknown"))
 
         stage = "البحث عن حقول تسجيل الدخول"
         user_field, pass_field, login_frame = _find_login_fields(driver, timeout=timeout)
