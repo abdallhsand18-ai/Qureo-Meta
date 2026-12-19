@@ -7,7 +7,7 @@ Pillow>=10,<14
 numpy>=1.26,<3
 imageio>=2.34,<3
 imageio-ffmpeg>=0.5.1,<1
-psycopg[binary]==3.3.10
+psycopg==3.3.10
 redis==5.2.1
 cryptography==51.0.1
 python-dotenv>=1.0,<2
