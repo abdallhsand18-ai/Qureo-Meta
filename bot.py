@@ -61,6 +61,8 @@ from telegram.ext import (
     filters,
 )
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+from selenium_runtime import (open_selenium_session, perform_selenium_login, save_selenium_state, close_selenium_session)
+from selenium_lesson_solver import (discover_lessons as selenium_discover_lessons, open_lesson as selenium_open_lesson, solve_activity as selenium_solve_activity, LessonSolverError as SeleniumLessonSolverError)
 from cryptography.fernet import Fernet, InvalidToken
 from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solve_activity
 from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_legacy_sqlite_to_postgres
@@ -642,6 +644,21 @@ async def save_browser_profile_state(user_id: int, context, page=None):
         "session_storage": session_storage if isinstance(session_storage, dict) else {},
     }
     await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+
+
+async def selenium_profile_autosave(user_id: int, driver):
+    """Persist an isolated Selenium profile every 45 seconds."""
+    while True:
+        await asyncio.sleep(45)
+        try:
+            if driver is None or not await asyncio.to_thread(lambda: bool(driver.current_url)):
+                return
+            payload = await asyncio.to_thread(save_selenium_state, driver)
+            await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Selenium profile autosave failed for user %s: %s", user_id, type(exc).__name__)
 
 
 async def browser_profile_autosave(user_id: int, context, page):
@@ -6084,6 +6101,43 @@ async def login_to_qureo(
     # Close an older browser session for this Telegram user.
     await close_user_session(user_id)
 
+    is_finance = selected_course == "course_finance"
+    platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
+    entry_url = SPX if is_finance else QUREO
+    browser_engine = os.getenv("QUREO_BROWSER_ENGINE", "").strip().lower()
+    use_selenium = browser_engine == "selenium" or (
+        not browser_engine and os.getenv("PREFIX", "").startswith("/data/data/com.termux/")
+    )
+    if use_selenium:
+        driver = None
+        try:
+            saved_profile = await asyncio.to_thread(_load_browser_profile_sync, int(user_id))
+            download_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
+            driver = await asyncio.to_thread(open_selenium_session, entry_url, saved_profile, download_dir)
+            result = await asyncio.to_thread(perform_selenium_login, driver, username_value, password_value, entry_url)
+            if not result.get("ok"):
+                await asyncio.to_thread(close_selenium_session, driver)
+                details = result.get("reason", "لم يتم تأكيد تسجيل الدخول.")
+                if result.get("body"):
+                    details += "\nالنص الظاهر: " + str(result["body"])[:900]
+                return {"ok": False, "reason": f"{result.get('stage', 'تسجيل الدخول')}: {details}"}
+            payload = await asyncio.to_thread(save_selenium_state, driver)
+            await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+            browser_name = "Chromium المحلي عبر Selenium"
+            SESSIONS[user_id] = {
+                "selected_course": selected_course, "platform_label": platform_label,
+                "entry_url": entry_url, "download_items": [], "driver": driver,
+                "browser_name": browser_name, "browser_engine": "selenium",
+            }
+            SESSIONS[user_id]["browser_profile_save_task"] = asyncio.create_task(
+                selenium_profile_autosave(user_id, driver)
+            )
+            return {"ok": True, "url": result.get("url", entry_url), "browser": browser_name}
+        except Exception as exc:
+            await asyncio.to_thread(close_selenium_session, driver)
+            logger.exception("Selenium login failed for user %s", user_id)
+            return {"ok": False, "reason": f"تعذر تشغيل جلسة Selenium: {type(exc).__name__}: {str(exc)[:1200]}"}
+
     playwright = await async_playwright().start()
     browser = None
     context = None
@@ -6518,6 +6572,18 @@ async def close_user_session(user_id: int):
             await save_task
         except asyncio.CancelledError:
             pass
+
+    if session.get("browser_engine") == "selenium":
+        driver = session.get("driver")
+        try:
+            if driver is not None:
+                payload = await asyncio.to_thread(save_selenium_state, driver)
+                await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+        except Exception as exc:
+            logger.warning("Final Selenium profile save failed for user %s: %s", user_id, type(exc).__name__)
+        await asyncio.to_thread(close_selenium_session, driver)
+        shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
+        return
 
     await close_managed_browser(session.get("browser"), session.get("context"))
 
