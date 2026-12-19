@@ -4699,87 +4699,61 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_lessons":
         session = SESSIONS.get(update.effective_user.id)
-        if session and session.get("browser_engine") == "selenium":
-            driver = session.get("driver")
-            if driver is None:
-                await safe_edit(query, "⚠️ انتهت جلسة Chromium. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id))
-                return
-            try:
-                items = await asyncio.to_thread(selenium_discover_lessons, driver)
-                session["course_items"] = items
-                if not items:
-                    await safe_edit(query, "لم أجد فصولًا أو دروسًا ظاهرة. افتح قائمة المحتوى داخل المنصة ثم حدّث القائمة.", reply_markup=qassist_keyboard())
-                    return
-                rows = [[InlineKeyboardButton(f"📖 {i + 1}. {(item.get('label') or f'درس {i + 1}')[:48]}", callback_data=f"qnav:{i}")] for i, item in enumerate(items)]
-                rows.extend([[InlineKeyboardButton("🔄 تحديث قائمة الدروس", callback_data="qassist_lessons")], [InlineKeyboardButton("↩️ رجوع للمساعد", callback_data="qassist_home")]])
-                await safe_edit(query, f"📚 تم اكتشاف {len(items)} عنصرًا تعليميًا ظاهرًا. اختر الفصل أو الدرس:", reply_markup=InlineKeyboardMarkup(rows))
-            except Exception as exc:
-                await safe_edit(query, "⚠️ تعذر اكتشاف الدروس: " + redact_diagnostic_text(str(exc))[:700], reply_markup=qassist_keyboard())
-            return
-        page = session.get("page") if session else None
-        if page is None or page.is_closed():
-            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+        driver = session.get("driver") if session else None
+        if driver is None:
+            await safe_edit(query, "⚠️ انتهت جلسة Chromium. سجّل الدخول مرة أخرى.",
+                reply_markup=main_menu_keyboard(update.effective_user.id))
             return
         try:
-            items = await discover_lessons(page)
+            items = await asyncio.to_thread(selenium_discover_lessons, driver)
             session["course_items"] = items
             if not items:
-                await safe_edit(
-                    query,
-                    "لم أجد روابط فصول أو دروس ظاهرة في الصفحة الحالية. افتح قائمة المحتوى داخل المنصة ثم أعد المحاولة.",
-                    reply_markup=qassist_keyboard(),
-                )
+                await safe_edit(query,
+                    "لم أجد فصولًا أو دروسًا ظاهرة. افتح قائمة المحتوى داخل المنصة ثم حدّث القائمة.",
+                    reply_markup=qassist_keyboard())
                 return
-            rows = []
-            for index, item in enumerate(items):
-                label = (item.get("label") or f"درس {index + 1}")[:48]
-                rows.append([InlineKeyboardButton(f"📖 {index + 1}. {label}", callback_data=f"qnav:{index}")])
-            rows.append([InlineKeyboardButton("🔄 تحديث قائمة الدروس", callback_data="qassist_lessons")])
-            rows.append([InlineKeyboardButton("↩️ رجوع للمساعد", callback_data="qassist_home")])
-            await safe_edit(
-                query,
-                f"📚 تم اكتشاف {len(items)} عنصرًا تعليميًا ظاهرًا.\nاختر الفصل أو الدرس لفتحه:",
-                reply_markup=InlineKeyboardMarkup(rows),
-            )
+            rows = [
+                [InlineKeyboardButton(
+                    f"📖 {i + 1}. {(item.get('label') or f'درس {i + 1}')[:48]}",
+                    callback_data=f"qnav:{i}"
+                )]
+                for i, item in enumerate(items)
+            ]
+            rows.extend([
+                [InlineKeyboardButton("🔄 تحديث قائمة الدروس", callback_data="qassist_lessons")],
+                [InlineKeyboardButton("↩️ رجوع للمساعد", callback_data="qassist_home")],
+            ])
+            await safe_edit(query,
+                f"📚 تم اكتشاف {len(items)} عنصرًا تعليميًا ظاهرًا. اختر الفصل أو الدرس:",
+                reply_markup=InlineKeyboardMarkup(rows))
         except Exception as exc:
-            await notify_admin_diagnostic(context.bot, "اكتشاف فصول ودروس المنصة", exc,
-                state="تعذر اكتشاف عناصر التنقل التعليمية")
-            await safe_edit(query, "⚠️ تعذر اكتشاف الفصول. تم تسجيل تقرير فني للإدارة.", reply_markup=qassist_keyboard())
+            await safe_edit(query, "⚠️ تعذر اكتشاف الدروس: " + redact_diagnostic_text(str(exc))[:700],
+                reply_markup=qassist_keyboard())
         return
 
     if data.startswith("qnav:"):
         session = SESSIONS.get(update.effective_user.id)
-        page = session.get("page") if session else None
+        driver = session.get("driver") if session else None
         try:
             index = int(data.split(":", 1)[1])
             items = session.get("course_items", []) if session else []
-            if session and session.get("browser_engine") == "selenium":
-                driver = session.get("driver")
-                if driver is None:
-                    raise SeleniumLessonSolverError("انتهت جلسة Chromium. سجّل الدخول مجددًا.")
-                if index < 0 or index >= len(items):
-                    raise SeleniumLessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
-                await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
-                await asyncio.to_thread(selenium_open_lesson, driver, items[index])
-            else:
-                if page is None or page.is_closed():
-                    raise LessonSolverError("انتهت جلسة المتصفح. سجّل الدخول مجددًا.")
-                if index < 0 or index >= len(items):
-                    raise LessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
-                await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
-                await open_lesson(page, items[index])
+            if driver is None:
+                raise SeleniumLessonSolverError("انتهت جلسة Chromium. سجّل الدخول مجددًا.")
+            if index < 0 or index >= len(items):
+                raise SeleniumLessonSolverError("انتهت صلاحية القائمة. أعد اكتشاف الدروس.")
+            await safe_edit(query, "⏳ جارٍ فتح الدرس الذي اخترته...")
+            await asyncio.to_thread(selenium_open_lesson, driver, items[index])
             session["course_items"] = []
             info, error = await inspect_qureo_session(update.effective_user.id)
             if error:
-                await safe_edit(query, "⚠️ فُتح العنصر لكن تعذرت قراءة الصفحة: " + error, reply_markup=qassist_keyboard())
+                await safe_edit(query, "⚠️ فُتح العنصر لكن تعذرت قراءة الصفحة: " + error,
+                    reply_markup=qassist_keyboard())
                 return
-            await safe_edit(
-                query,
+            await safe_edit(query,
                 f"✅ تم فتح: {info['title']}\nالمنصة: {info['platform']}\n\n"
                 f"محتوى الصفحة:\n{info['text'][:1800]}\n\n"
                 "اضغط «حل تدريبات الدرس الحالي» لبدء المحاولة والتحقق من رد المنصة.",
-                reply_markup=qassist_keyboard(),
-            )
+                reply_markup=qassist_keyboard())
         except Exception as exc:
             await notify_admin_diagnostic(context.bot, "فتح درس من قائمة المنصة", exc,
                 state="تعذر فتح عنصر التنقل الذي اختاره المستخدم")
@@ -4791,44 +4765,45 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = update.effective_user.id
         user_is_vip = is_vip_user(user_id)
         session = SESSIONS.get(user_id)
-        selenium_mode = bool(session and session.get("browser_engine") == "selenium")
-        page = session.get("page") if session and not selenium_mode else None
-        driver = session.get("driver") if selenium_mode else None
-        if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
-            await safe_edit(query, "⚠️ انتهت جلسة المتصفح. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+        driver = session.get("driver") if session else None
+        if driver is None:
+            await safe_edit(query, "⚠️ انتهت جلسة Chromium. سجّل الدخول مرة أخرى.",
+                reply_markup=main_menu_keyboard(user_id))
             return
-
         try:
             queue_item = await enqueue_solve_request(user_id, is_vip=user_is_vip)
         except RuntimeError as queue_error:
             await safe_edit(query, "⚠️ " + str(queue_error), reply_markup=qassist_keyboard())
             return
         if queue_item is None:
-            await safe_edit(query, "⏳ لديك بالفعل طلب حل جارٍ أو في الطابور. انتظر حتى تظهر نتيجته.", reply_markup=qassist_keyboard())
+            await safe_edit(query, "⏳ لديك بالفعل طلب حل جارٍ أو في الطابور. انتظر حتى تظهر نتيجته.",
+                reply_markup=qassist_keyboard())
             return
-
         try:
             position = await queue_position(queue_item)
             if position > 1:
                 priority_label = "👑 أولوية VIP" if user_is_vip else "📘 الطابور العادي"
-                await safe_edit(query, f"🕓 تم إضافة طلبك إلى الطابور.\n{priority_label}\n📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\nسيبدأ Gemini تلقائيًا عندما يصل دورك.")
+                await safe_edit(query,
+                    f"🕓 تم إضافة طلبك إلى الطابور.\n{priority_label}\n"
+                    f"📍 ترتيبك الحالي: {position}\n👥 الطلبات أمامك: {position - 1}\n\n"
+                    "سيبدأ Gemini تلقائيًا عندما يصل دورك.")
             else:
-                await safe_edit(query, "👑 دورك الآن بأولوية VIP؛ جاري تجهيز محرك الحل..." if user_is_vip else "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
+                await safe_edit(query,
+                    "👑 دورك الآن بأولوية VIP؛ جاري تجهيز محرك الحل..."
+                    if user_is_vip else "🟢 دورك الآن؛ جاري تجهيز محرك حل التدريبات...")
             await wait_for_solve_turn(queue_item)
             session = SESSIONS.get(user_id)
-            selenium_mode = bool(session and session.get("browser_engine") == "selenium")
-            page = session.get("page") if session and not selenium_mode else None
-            driver = session.get("driver") if selenium_mode else None
-            if (selenium_mode and driver is None) or (not selenium_mode and (page is None or page.is_closed())):
-                await safe_edit(query, "⚠️ انتهت جلسة المتصفح قبل وصول دورك. سجّل الدخول مرة أخرى.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+            driver = session.get("driver") if session else None
+            if driver is None:
+                await safe_edit(query, "⚠️ انتهت جلسة Chromium قبل وصول دورك. سجّل الدخول مرة أخرى.",
+                    reply_markup=main_menu_keyboard(user_id))
                 return
             await safe_edit(query, "🧠 جاء دورك! Gemini يقرأ تدريبات الدرس ويحاول حل العناصر الواضحة...")
             try:
-                gemini_callable = lambda prompt, max_tokens: gemini_text(prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY)
-                if selenium_mode:
-                    result = await asyncio.to_thread(selenium_solve_activity, driver, gemini_callable, 2)
-                else:
-                    result = await solve_activity(page, gemini_callable, max_attempts=2)
+                gemini_callable = lambda prompt, max_tokens: gemini_text(
+                    prompt, max_tokens, api_key=GEMINI_TASKS_API_KEY
+                )
+                result = await asyncio.to_thread(selenium_solve_activity, driver, gemini_callable, 2)
                 status = result.get("status", "unknown")
                 title = result.get("title") or "الدرس الحالي"
                 if status == "verified":
@@ -4852,11 +4827,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         text += f"\nرد المنصة: {result['feedback']}"
                 await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
             except SeleniumLessonSolverError as exc:
-                await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
+                await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900],
+                    reply_markup=qassist_keyboard())
             except Exception as exc:
                 await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
                     state="تعذر تحليل التدريب أو التحقق من استجابة المنصة")
-                await safe_edit(query, "⚠️ تعذر تشغيل محرك الحل. تم إرسال تقرير فني للإدارة. راجع اتصال Gemini والصفحة الحالية.",
+                await safe_edit(query,
+                    "⚠️ تعذر تشغيل محرك الحل. تم إرسال تقرير فني للإدارة. راجع اتصال Gemini والصفحة الحالية.",
                     reply_markup=qassist_keyboard())
         finally:
             await finish_solve_request(queue_item)
