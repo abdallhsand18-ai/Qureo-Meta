@@ -26,65 +26,80 @@ def _visible_text(driver) -> str:
 
 
 def _find_login_fields(driver, timeout: int = 25):
+    """Find a visible username/password pair in the document or nested iframes."""
     deadline = time.monotonic() + timeout
+
+    def scan_context(frame_path=(), depth=0):
+        if depth > 5:
+            return None
+        try:
+            username = None
+            password = None
+            password_selectors = (
+                "input[type='password']", "#password",
+                "input[autocomplete='current-password']",
+            )
+            for selector in password_selectors:
+                found = driver.find_elements(By.CSS_SELECTOR, selector)
+                password = next((e for e in found if e.is_displayed() and e.is_enabled()), None)
+                if password:
+                    break
+            if password:
+                selectors = (
+                    "#student_id", "input[name='student_id']",
+                    "input[autocomplete='username']",
+                    "input[name*='student' i]", "input[id*='student' i]",
+                    "input[name*='user' i]", "input[id*='user' i]",
+                    "input[type='email']", "input[type='tel']", "input[type='text']",
+                )
+                for selector in selectors:
+                    found = driver.find_elements(By.CSS_SELECTOR, selector)
+                    for candidate in found:
+                        if not candidate.is_displayed() or not candidate.is_enabled():
+                            continue
+                        hint = " ".join(str(candidate.get_attribute(k) or "") for k in
+                                        ("name", "id", "placeholder", "aria-label", "autocomplete")).lower()
+                        if any(x in hint for x in ("search", "captcha", "otp", "verification")):
+                            continue
+                        username = candidate
+                        break
+                    if username:
+                        break
+                if username:
+                    return username, password, frame_path
+
+            frames = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")
+            for index in range(len(frames)):
+                try:
+                    frames = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")
+                    if index >= len(frames):
+                        break
+                    frame = frames[index]
+                    if not frame.is_displayed():
+                        continue
+                    driver.switch_to.frame(frame)
+                    result = scan_context(frame_path + (index,), depth + 1)
+                    driver.switch_to.parent_frame()
+                    if result:
+                        return result
+                except (StaleElementReferenceException, WebDriverException):
+                    try:
+                        driver.switch_to.parent_frame()
+                    except WebDriverException:
+                        pass
+                    continue
+        except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
+            return None
+        return None
+
     while time.monotonic() < deadline:
         try:
             driver.switch_to.default_content()
-            frames = [None] + driver.find_elements(By.TAG_NAME, "iframe")
-            for frame in frames:
-                try:
-                    driver.switch_to.default_content()
-                    if frame is not None:
-                        driver.switch_to.frame(frame)
-                    username = None
-                    password = None
-                    # QUREO and SPX do not necessarily use the same field IDs.
-                    # Prefer explicit account identifiers, then inspect visible
-                    # text/email/tel fields and their accessible labels.
-                    selectors = (
-                        "#student_id", "input[name='student_id']",
-                        "input[autocomplete='username']",
-                        "input[name*='student' i]", "input[id*='student' i]",
-                        "input[name*='user' i]", "input[id*='user' i]",
-                        "input[type='text']", "input[type='email']", "input[type='tel']",
-                    )
-                    for selector in selectors:
-                        found = driver.find_elements(By.CSS_SELECTOR, selector)
-                        username = next((x for x in found if x.is_displayed() and x.is_enabled()), None)
-                        if username:
-                            break
-                    if username is None:
-                        candidates = driver.find_elements(
-                            By.CSS_SELECTOR,
-                            "input:not([type='hidden']):not([type='password']):not([type='submit']):not([type='button'])"
-                        )
-                        hints = ("student", "user", "email", "account", "login", "id",
-                                 "طالب", "مستخدم", "بريد", "حساب", "كود")
-                        for candidate in candidates:
-                            try:
-                                hint = " ".join(str(candidate.get_attribute(k) or "") for k in
-                                                ("name", "id", "placeholder", "aria-label", "autocomplete")).lower()
-                                if candidate.is_displayed() and candidate.is_enabled() and (
-                                    not hint or any(word in hint for word in hints)
-                                ):
-                                    username = candidate
-                                    break
-                            except StaleElementReferenceException:
-                                continue
-                    found = driver.find_elements(
-                        By.CSS_SELECTOR,
-                        "#password, input[type='password'], input[autocomplete='current-password']"
-                    )
-                    password = next((x for x in found if x.is_displayed() and x.is_enabled()), None)
-                    if username and password:
-                        return username, password, frame
-                except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
-                    continue
-        finally:
-            try:
-                driver.switch_to.default_content()
-            except WebDriverException:
-                pass
+            result = scan_context()
+            if result:
+                return result
+        except WebDriverException:
+            pass
         time.sleep(0.5)
     return None, None, None
 
@@ -139,24 +154,47 @@ def login_with_driver(driver, username: str, password: str,
                 stage = "تعذر اختيار Learning Login: " + str((click_result or {}).get("reason", "unknown"))
 
         stage = "البحث عن حقول تسجيل الدخول"
-        user_field, pass_field, login_frame = _find_login_fields(driver, timeout=timeout)
+        user_field, pass_field, frame_path = _find_login_fields(driver, timeout=timeout)
         if user_field is None or pass_field is None:
             text = _visible_text(driver)
             return {
                 "ok": False, "stage": stage,
-                "reason": "لم تظهر حقول تسجيل الدخول في الصفحة أو إطاراتها.",
+                "reason": "لم تظهر حقول حساب وكلمة مرور مرئية بعد فحص الصفحة والإطارات المتداخلة.",
                 "url": driver.current_url, "title": driver.title,
                 "body": text[:1200],
             }
 
         stage = "إرسال بيانات الدخول"
-        if login_frame is not None:
-            driver.switch_to.frame(login_frame)
+        driver.switch_to.default_content()
+        for frame_index in (frame_path or ()):
+            frames = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")
+            if frame_index >= len(frames):
+                raise WebDriverException("تغير إطار تسجيل الدخول أثناء الانتقال إليه.")
+            driver.switch_to.frame(frames[frame_index])
         user_field.clear()
         user_field.send_keys(username)
         pass_field.clear()
         pass_field.send_keys(password)
-        pass_field.send_keys(Keys.ENTER)
+
+        # Prefer the form's own visible submit control; Enter is the fallback.
+        submitted = False
+        for button in driver.find_elements(
+            By.CSS_SELECTOR,
+            "button[type='submit'],input[type='submit'],button,[role='button']"
+        ):
+            try:
+                label = " ".join(str(button.text or button.get_attribute("aria-label") or "").lower().split())
+                if button.is_displayed() and button.is_enabled() and (
+                    button.get_attribute("type") == "submit"
+                    or any(word in label for word in ("login", "log in", "sign in", "تسجيل الدخول", "دخول"))
+                ):
+                    button.click()
+                    submitted = True
+                    break
+            except (StaleElementReferenceException, WebDriverException):
+                continue
+        if not submitted:
+            pass_field.send_keys(Keys.ENTER)
 
         try:
             WebDriverWait(driver, 20).until(
