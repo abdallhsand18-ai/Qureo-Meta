@@ -5519,7 +5519,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if result.get("feedback"):
                         text += f"\nرد المنصة: {result['feedback']}"
                 await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
-            except LessonSolverError as exc:
+            except (LessonSolverError, SeleniumLessonSolverError) as exc:
                 await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
             except Exception as exc:
                 await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
@@ -5632,6 +5632,23 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "qassist_reload":
         session = SESSIONS.get(update.effective_user.id)
+        if session and session.get("browser_engine") == "selenium":
+            driver = session.get("driver")
+            if driver is None:
+                await safe_edit(query, "انتهت جلسة Chromium. سجّل الدخول من جديد.", reply_markup=main_menu_keyboard(update.effective_user.id))
+                return
+            try:
+                await safe_edit(query, "⏳ Chromium يحدّث الصفحة الحالية...")
+                await asyncio.to_thread(driver.refresh)
+                await asyncio.to_thread(lambda: driver.execute_script("return document.readyState"))
+                info, error = await inspect_qureo_session(update.effective_user.id)
+                if error:
+                    await safe_edit(query, "⚠️ " + error, reply_markup=qassist_keyboard())
+                else:
+                    await safe_edit(query, f"✅ تم تحديث الصفحة.\\nالعنوان: {info['title']}\\nحالة التحميل: {info['ready_state']}", reply_markup=qassist_keyboard())
+            except Exception as exc:
+                await safe_edit(query, "⚠️ تعذر تحديث الصفحة: " + redact_diagnostic_text(str(exc))[:600], reply_markup=qassist_keyboard())
+            return
         page = session.get("page") if session else None
         if page is None or page.is_closed():
             await safe_edit(query, "انتهت جلسة المتصفح. سجّل الدخول إلى QUREO من جديد.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
@@ -5661,6 +5678,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         session = SESSIONS.get(update.effective_user.id)
         if not session:
             await safe_edit(query, "لا توجد جلسة QUREO مفتوحة. سجّل الدخول أولًا.", reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None))
+            return
+        if session.get("browser_engine") == "selenium":
+            await safe_edit(query, "🗂️ اكتشاف روابط الملفات من Chromium المحلي قيد النقل. تم تشغيل تسجيل الدخول والدروس والتدريبات عبر Selenium، لكن تنزيل المرفقات لم يُفعّل بعد حتى لا نرسل روابط غير متحققة.", reply_markup=session_menu_keyboard())
             return
         try:
             items = await discover_downloadable_files(session["page"])
