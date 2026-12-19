@@ -71,14 +71,33 @@ def login_with_driver(driver, username: str, password: str,
 
         if "qureo.education" in urlsplit(entry_url).hostname:
             stage = "اختيار تسجيل الدخول للتعلّم"
-            candidates = driver.find_elements(
-                By.XPATH,
-                "//*[self::button or self::a or @role='button'][contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'go to learning login') or contains(normalize-space(.), 'انتقل إلى تسجيل الدخول للتعلّم')]",
-            )
-            visible = next((e for e in candidates if e.is_displayed()), None)
-            if visible:
-                visible.click()
-                time.sleep(2)
+            # The portal selector may render its choices as nested divs rather
+            # than semantic buttons/links. Find the visible label, then click
+            # its nearest interactive ancestor (or the label itself).
+            clicked = driver.execute_script("""
+                const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                const labels = ['go to learning login', 'انتقل إلى تسجيل الدخول للتعلم',
+                                'انتقل إلى تسجيل الدخول للتعلّم'];
+                const nodes = [...document.querySelectorAll('body *')];
+                const match = nodes.find(el => {
+                    const t = norm(el.innerText || el.textContent);
+                    return t && labels.some(label => t === norm(label) || (t.includes(norm(label)) && t.length < 180));
+                });
+                if (!match) return false;
+                const target = match.closest('a,button,[role="button"],[onclick]') || match;
+                target.scrollIntoView({block: 'center'});
+                target.click();
+                return true;
+            """)
+            if clicked:
+                time.sleep(3)
+                # Some portal builds open the learning login in a new tab.
+                try:
+                    handles = driver.window_handles
+                    if len(handles) > 1:
+                        driver.switch_to.window(handles[-1])
+                except WebDriverException:
+                    pass
 
         stage = "البحث عن حقول تسجيل الدخول"
         user_field, pass_field, login_frame = _find_login_fields(driver, timeout=timeout)
