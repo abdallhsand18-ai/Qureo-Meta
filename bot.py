@@ -31,8 +31,8 @@ import ssl
 import http.client
 import concurrent.futures
 
-# Browser policy: run Playwright Chromium locally inside EthioDeploy.
-# No paid cloud-browser provider or cloud-browser API key is required.
+# Browser policy: use local Chromium + ChromeDriver through Selenium only.
+# No Playwright package or cloud-browser service is required.
 
 import re
 import secrets
@@ -60,11 +60,9 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
-from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 from selenium_runtime import (open_selenium_session, perform_selenium_login, save_selenium_state, close_selenium_session)
 from selenium_lesson_solver import (discover_lessons as selenium_discover_lessons, open_lesson as selenium_open_lesson, solve_activity as selenium_solve_activity, LessonSolverError as SeleniumLessonSolverError)
 from cryptography.fernet import Fernet, InvalidToken
-from lesson_solver import LessonSolverError, discover_lessons, open_lesson, solve_activity
 from database import DB_BACKEND, DB_PATH, DATABASE_URL, db_connect, migrate_legacy_sqlite_to_postgres
 
 
@@ -781,7 +779,7 @@ def explain_browser_error(exc: Exception, stage: str = "غير محددة") -> s
     """Turn common browser/network exceptions into a useful Arabic diagnosis."""
     raw = str(exc).strip() or "لا توجد رسالة إضافية من المتصفح"
     low = raw.lower()
-    if isinstance(exc, PlaywrightTimeoutError) or "timeout" in low or "timed out" in low:
+    if "timeout" in type(exc).__name__.lower() or "timeout" in low or "timed out" in low:
         cause = "انتهت مهلة الانتظار؛ قد يكون الاتصال بطيئًا أو الصفحة/المورد لم يستجب في الوقت المحدد."
     elif any(x in low for x in ("executable doesn't exist", "browser_type.launch", "chrome", "chromium")):
         cause = "تعذر تشغيل Google Chrome؛ قد لا يكون مثبتًا أو أن مساره/اعتماديات النظام غير متاحة في الاستضافة."
@@ -4625,73 +4623,64 @@ async def admin_callback(query, update: Update, context: ContextTypes.DEFAULT_TY
         await safe_edit(query, f"تمت إزالة المشرف {uid}.", reply_markup=admin_keyboard())
 
     elif data == "admin_test":
-        browser = None
-        browser_name = "غير معروف"
-        playwright = None
-        probe_context = None
+        driver = None
         try:
-            playwright = await async_playwright().start()
-            browser, probe_context, browser_name = await start_managed_browser(
-                playwright,
-                viewport={"width": 1365, "height": 900},
-                mobile=False,
-                profile_key="admin_diagnostic",
-            )
-            probe_page = await probe_context.new_page()
-            diagnostics = attach_page_diagnostics(probe_page)
-            response = await goto_with_retry(probe_page, QUREO, timeout_ms=45000)
-            asset_state = await wait_for_application_assets(probe_page, diagnostics, settle_ms=3500)
-            direct_asset_checks = await probe_javascript_assets(probe_page, probe_context, diagnostics)
-            status = response.status if response else "لا توجد استجابة HTTP"
-            title = (await probe_page.title())[:120]
-            body = (await probe_page.locator("body").inner_text())[:400]
-            extra = await format_page_diagnostics(probe_page, diagnostics)
-            # Compare Chrome's script responses with direct Python HTTP requests
-            # from the same EthioDeploy container. Only valid JS responses can
-            # ever be considered for a future local asset cache; HTML fallbacks
-            # are reported and never saved/executed as JavaScript.
-            origin_diagnostic = await diagnose_origin_from_python(
-                diagnostics.get("script_asset_urls", [])
-            )
-
+            driver = await asyncio.to_thread(open_selenium_session, QUREO, None, None)
+            report = await asyncio.to_thread(lambda: driver.execute_script("""
+                const nav = performance.getEntriesByType('navigation')[0] || {};
+                const scripts = [...document.scripts].map(s => s.src).filter(Boolean);
+                const resources = performance.getEntriesByType('resource')
+                    .filter(x => /\\.m?js(?:[?#]|$)/i.test(x.name))
+                    .map(x => ({
+                        url: x.name,
+                        status: Number(x.responseStatus || 0),
+                        size: Number(x.transferSize || 0)
+                    })).slice(0, 12);
+                return {
+                    title: document.title || '',
+                    url: location.href,
+                    ready: document.readyState,
+                    text: (document.body?.innerText || '').slice(0, 700),
+                    scripts,
+                    resources,
+                    status: Number(nav.responseStatus || 0)
+                };
+            """))
+            bad = [x for x in (report.get("resources") or []) if x.get("status", 0) >= 400]
+            status_text = report.get("status") or "غير متاح من WebDriver"
+            resource_lines = [
+                f"HTTP {x.get('status') or 'غير متاح'} | {safe_page_url(x.get('url', ''))}"
+                for x in (report.get("resources') or [])[:8]
+            ]
             text = (
-                f"🌐 فحص QUREO باستخدام {browser_name}\n\n"
-                f"HTTP: {status}\n"
-                f"الرابط النهائي: {safe_page_url(probe_page.url)}\n"
-                f"عنوان الصفحة: {title or 'غير متاح'}\n"
-                f"النص الظاهر: {body or 'لا يوجد نص ظاهر'}\n\n"
-                "🧪 تشخيص مسار تحميل ملفات JavaScript:\n"
-                + origin_diagnostic[:1550] + "\n\n"
-                + f"حالة تحميل JavaScript: {'سليم مبدئيًا' if asset_state.get('assetsReady', False) else 'توجد أخطاء في تحميل الملفات'}\n"
-                + f"حالة المستند: {asset_state.get('readyState', 'غير متاحة')}\n\n"
-                + "تشخيص Chrome:\n" + extra[:1150] + "\n"
-                + "فحص استجابات JavaScript من المتصفح:\n"
-                + "\n".join(direct_asset_checks[:2])[:450] + "\n"
-                + ("✅ الصفحة وملفات JavaScript لم يظهر بها خطأ MIME واضح."
-                   if isinstance(status, int) and status < 400 and asset_state.get("assetsReady", False)
-                   else "⚠️ HTTP 200 وحده لا يثبت نجاح تحميل JavaScript؛ راجع المقارنة أعلاه.")
+                "🌐 فحص QUREO باستخدام Chromium + Selenium\\n\\n"
+                f"HTTP الصفحة: {status_text}\\n"
+                f"الرابط النهائي: {safe_page_url(report.get('url', ''))}\\n"
+                f"العنوان: {report.get('title') or 'بدون عنوان'}\\n"
+                f"حالة المستند: {report.get('ready') or 'غير متاحة'}\\n"
+                f"عدد ملفات JavaScript: {len(report.get('scripts') or [])}\\n"
+                f"النص الظاهر: {report.get('text') or 'لا يوجد نص ظاهر'}\\n\\n"
+                "استجابات ملفات JavaScript من سجل Chromium:\\n"
+                + ("\\n".join(resource_lines) if resource_lines else "لم يسجل Chromium استجابات ملفات JavaScript.")
+                + "\\n\\n"
+                + (
+                    "⚠️ ظهرت ملفات JavaScript بحالات HTTP فاشلة."
+                    if bad else
+                    "ℹ️ لم يظهر HTTP فاشل في الموارد المسجلة؛ راجع ظهور محتوى المنصة وحقول الدخول."
+                )
             )
         except Exception as exc:
-            detail = explain_browser_error(exc, "فحص QUREO من لوحة الإدارة")
-            await notify_admin_diagnostic(
-                context.bot,
-                "فحص QUREO من لوحة الإدارة",
-                exc,
-                state="فشل الفحص؛ يلزم مراجعة إعدادات المتصفح أو الشبكة",
-                extra=detail,
-            )
             text = (
-                "❌ تعذر فحص QUREO باستخدام المتصفح.\n"
-                + detail
-                + "\n\nتم إرسال تقرير تشخيص للإدارة. تأكد من تثبيت Google Chrome واعتمادياته في الاستضافة."
-            )[:3900]
+                "❌ تعذر فحص QUREO عبر Chromium/Selenium.\\n"
+                + f"السبب: {type(exc).__name__}: {redact_diagnostic_text(str(exc))[:1200]}"
+            )
+            await notify_admin_diagnostic(
+                context.bot, "فحص QUREO عبر Selenium", exc,
+                state="تعذر فتح المنصة باستخدام Chromium المحلي",
+            )
         finally:
-            await close_managed_browser(browser, probe_context)
-            if playwright:
-                try:
-                    await playwright.stop()
-                except Exception:
-                    pass
+            if driver is not None:
+                await asyncio.to_thread(close_selenium_session, driver)
         await safe_edit(query, text[:3900], reply_markup=admin_keyboard())
     else:
         await safe_edit(query, "أمر إدارة غير معروف.", reply_markup=admin_keyboard())
@@ -5519,7 +5508,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if result.get("feedback"):
                         text += f"\nرد المنصة: {result['feedback']}"
                 await safe_edit(query, text[:3700], reply_markup=qassist_keyboard())
-            except (LessonSolverError, SeleniumLessonSolverError) as exc:
+            except SeleniumLessonSolverError as exc:
                 await safe_edit(query, "⚠️ " + redact_diagnostic_text(str(exc))[:900], reply_markup=qassist_keyboard())
             except Exception as exc:
                 await notify_admin_diagnostic(context.bot, "محرك حل تدريبات الدرس", exc,
@@ -6181,469 +6170,62 @@ async def login_to_qureo(
     password_value: str,
     selected_course: str | None = None,
 ):
-    # Close an older browser session for this Telegram user.
+    """Open and authenticate QUREO/SPX with local Chromium through Selenium only."""
     await close_user_session(user_id)
 
     is_finance = selected_course == "course_finance"
     platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
     entry_url = SPX if is_finance else QUREO
-    browser_engine = os.getenv("QUREO_BROWSER_ENGINE", "").strip().lower()
-    use_selenium = browser_engine == "selenium" or (
-        not browser_engine and os.getenv("PREFIX", "").startswith("/data/data/com.termux/")
-    )
-    if use_selenium:
-        driver = None
-        try:
-            saved_profile = await asyncio.to_thread(_load_browser_profile_sync, int(user_id))
-            download_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
-            driver = await asyncio.to_thread(open_selenium_session, entry_url, saved_profile, download_dir)
-            result = await asyncio.to_thread(perform_selenium_login, driver, username_value, password_value, entry_url)
-            if not result.get("ok"):
-                await asyncio.to_thread(close_selenium_session, driver)
-                details = result.get("reason", "لم يتم تأكيد تسجيل الدخول.")
-                if result.get("body"):
-                    details += "\nالنص الظاهر: " + str(result["body"])[:900]
-                return {"ok": False, "reason": f"{result.get('stage', 'تسجيل الدخول')}: {details}"}
-            payload = await asyncio.to_thread(save_selenium_state, driver)
-            await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
-            browser_name = "Chromium المحلي عبر Selenium"
-            SESSIONS[user_id] = {
-                "selected_course": selected_course, "platform_label": platform_label,
-                "entry_url": entry_url, "download_items": [], "driver": driver,
-                "browser_name": browser_name, "browser_engine": "selenium",
-            }
-            SESSIONS[user_id]["browser_profile_save_task"] = asyncio.create_task(
-                selenium_profile_autosave(user_id, driver)
-            )
-            return {"ok": True, "url": result.get("url", entry_url), "browser": browser_name}
-        except Exception as exc:
-            await asyncio.to_thread(close_selenium_session, driver)
-            logger.exception("Selenium login failed for user %s", user_id)
-            return {"ok": False, "reason": f"تعذر تشغيل جلسة Selenium: {type(exc).__name__}: {str(exc)[:1200]}"}
-
-    playwright = await async_playwright().start()
-    browser = None
-    context = None
-    page = None
-    browser_errors = []
-
-    # Financial Culture is a separate SPRIX/SPX learning application;
-    # programming courses use the QUREO learning portal.
-    is_finance = selected_course == "course_finance"
-    platform_label = "الثقافة المالية (SPX)" if is_finance else "QUREO"
-    entry_url = SPX if is_finance else QUREO
-
+    driver = None
     try:
-        browser, context, browser_name = await start_managed_browser(
-            playwright,
-            viewport={"width": 1365, "height": 900},
-            mobile=False,
-            profile_key=f"user_{user_id}",
+        saved_profile = await asyncio.to_thread(_load_browser_profile_sync, int(user_id))
+        download_dir = os.path.join(DOWNLOAD_ROOT, str(user_id))
+        driver = await asyncio.to_thread(
+            open_selenium_session, entry_url, saved_profile, download_dir
         )
-        page = await context.new_page()
-        BROWSER_CONTEXT_PAGES[id(context)] = page
-        diagnostics = attach_page_diagnostics(page)
-        stage = "فتح رابط المنصة"
-        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
-        # QUREO is a client-rendered JavaScript application. Wait for the
-        # document load event and inspect script resource/MIME failures before
-        # searching for the login form.
-        stage = "تحميل ملفات الموقع وJavaScript"
-        asset_state = await wait_for_application_assets(page, diagnostics, settle_ms=3500)
-
-        # A stale/error CloudFront cache response can be transient. Retry once
-        # in the same real browser context with its HTTP cache disabled. No
-        # URL rewriting, proxy, stealth mode, or synthetic JavaScript is used.
-        if not asset_state.get("assetsReady", True):
-            first_attempt_diagnostic = await format_page_diagnostics(page, diagnostics)
-            # Evaluate the retry independently: errors from the first load
-            # must not make a successful second load look broken.
-            for key in (
-                "page_errors", "console_errors", "failed_requests", "http_errors",
-                "script_responses", "script_body_checks", "asset_response_details",
-            ):
-                diagnostics[key].clear()
-            cache_retry_note = "إعادة محاولة واحدة بعد تعطيل كاش Chrome."
-            try:
-                cdp = await context.new_cdp_session(page)
-                await cdp.send("Network.enable")
-                await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
-                await cdp.send("Network.clearBrowserCache")
-                await page.reload(wait_until="domcontentloaded", timeout=60000)
-                retry_state = await wait_for_application_assets(
-                    page, diagnostics, settle_ms=4500
-                )
-                asset_state = retry_state
-                await cdp.detach()
-            except Exception as retry_error:
-                cache_retry_note += (
-                    f" تعذر تنفيذ إعادة المحاولة: {type(retry_error).__name__}: "
-                    f"{str(retry_error)[:220]}"
-                )
-
-            edge_probe_summary = ""
-
-            if (
-                not asset_state.get("assetsReady", True)
-                and not is_finance
-            ):
-                # If one CloudFront address is serving a stale/error object, test
-                # every DNS-resolved address using the real hostname for TLS SNI.
-                edge_result = await asyncio.to_thread(
-                    probe_cloudfront_edges, diagnostics.get("script_asset_urls", [])
-                )
-                edge_probe_summary = edge_result.get("summary", "")
-                candidate_ip = edge_result.get("selected_ip")
-                if candidate_ip:
-                    try:
-                        await close_managed_browser(browser, context)
-                        await playwright.stop()
-                        playwright = await async_playwright().start()
-                        browser, context, browser_name = await start_managed_browser(
-                            playwright,
-                            viewport={"width": 1365, "height": 900},
-                            mobile=False,
-                            host_resolver_ip=candidate_ip,
-                            profile_key=f"user_{user_id}",
-                        )
-                        page = await context.new_page()
-                        BROWSER_CONTEXT_PAGES[id(context)] = page
-                        diagnostics = attach_page_diagnostics(page)
-                        response = await goto_with_retry(page, entry_url, timeout_ms=45000)
-                        asset_state = await wait_for_application_assets(
-                            page, diagnostics, settle_ms=4500
-                        )
-                        if asset_state.get("assetsReady", False):
-                            logger.info(
-                                "QUREO assets loaded successfully through validated CloudFront IP %s",
-                                candidate_ip,
-                            )
-                        else:
-                            edge_probe_summary += (
-                                "\nتم توجيه Chrome إلى عنوان CloudFront المرشح "
-                                "لكن ملفات التطبيق لم تكتمل؛ لن يبدأ تسجيل الدخول."
-                            )
-                    except Exception as edge_error:
-                        edge_probe_summary += (
-                            f"\nتعذرت إعادة فتح Chrome عبر العنوان المرشح: "
-                            f"{type(edge_error).__name__}: {str(edge_error)[:180]}"
-                        )
-                        await close_managed_browser(browser, context)
-                        try:
-                            await playwright.stop()
-                        except Exception:
-                            pass
-                        return {
-                            "ok": False,
-                            "reason": (
-                                "فشلت محاولة إعادة فتح QUREO عبر عنوان CloudFront البديل. "
-                                + edge_probe_summary
-                            ),
-                        }
-
-            if not asset_state.get("assetsReady", True):
-                browser_diagnostic = await format_page_diagnostics(page, diagnostics)
-                direct_asset_checks = await probe_javascript_assets(page, context, diagnostics)
-                direct_navigation_checks = await compare_assets_as_direct_navigation(
-                    context, diagnostics, limit=3
-                )
-                python_origin_diagnostic = await diagnose_origin_from_python(
-                    diagnostics.get("script_asset_urls", []), origin_url=entry_url
-                )
-                await close_managed_browser(browser, context)
-                await playwright.stop()
-                return {
-                    "ok": False,
-                    "reason": (
-                        f"تعذر تحميل تطبيق {platform_label} لأن ملفات JavaScript لم تُحمّل بشكل سليم؛ "
-                        "ولذلك لم يتم بدء تسجيل الدخول. "
-                        + cache_retry_note
-                        + "\n\n🧪 مصدر التشخيص:\n"
-                        + python_origin_diagnostic[:900]
-                        + ("\n\n" + edge_probe_summary if edge_probe_summary else "")
-                        + "\n\nتفاصيل استجابات Chrome الفعلية:\n"
-                        + browser_diagnostic[:1150]
-                        + "\n\nفحص محتوى ملفات JavaScript داخل المتصفح: "
-                        + " | ".join(direct_asset_checks[:3])[:700]
-                        + "\n\nفتح الملف مباشرة داخل نفس Chrome: "
-                        + " | ".join(direct_navigation_checks[:2])[:450]
-                    ),
-                }
-
-        if response and response.status >= 400:
-            status = response.status
-            final_url = page.url[:250]
-            try:
-                page_title = (await page.title())[:120]
-            except Exception:
-                page_title = "غير متاح"
-            try:
-                body_excerpt = (await page.locator("body").inner_text())[:500]
-            except Exception:
-                body_excerpt = "لا يوجد نص ظاهر"
-            await close_managed_browser(browser, context)
-            await playwright.stop()
+        result = await asyncio.to_thread(
+            perform_selenium_login, driver, username_value, password_value, entry_url
+        )
+        if not result.get("ok"):
+            details = result.get("reason", "لم يتم تأكيد تسجيل الدخول.")
+            if result.get("body"):
+                details += "\\nالنص الظاهر: " + str(result["body"])[:900]
+            await asyncio.to_thread(close_selenium_session, driver)
             return {
                 "ok": False,
-                "reason": (
-                    f"Google Chrome تلقى HTTP {status} من QUREO. "
-                    f"الرابط النهائي: {safe_page_url(final_url)}. "
-                    f"عنوان الصفحة: {page_title}. "
-                    f"النص الظاهر: {body_excerpt}. "
-                    "هذا يعني أن الرفض حدث قبل فحص بيانات الدخول؛ "
-                    "وضع التصفح الخاص أو تغيير محددات الصفحة لا يزيل رفض الخادم."
-                ),
+                "reason": f"{result.get('stage', 'تسجيل الدخول')}: {details}",
             }
 
-        stage = f"البحث عن نموذج تسجيل الدخول في {platform_label}"
-        # The QUREO portal may show a learning-login selector before the form.
-        # SPX Financial Culture opens its own login page; do not click QUREO-only
-        # portal controls on that separate application.
-        if not is_finance:
-            learning_button = page.get_by_role(
-                "button",
-                name=re.compile(
-                    r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
-                    re.IGNORECASE,
-                ),
-            )
-            if await learning_button.count() == 0:
-                learning_button = page.get_by_text(
-                    re.compile(
-                        r"Go to Learning Login|انتقل إلى تسجيل الدخول للتعلّم",
-                        re.IGNORECASE,
-                    )
-                )
-            if await learning_button.count() > 0:
-                await learning_button.first.click(timeout=15000)
-                await page.wait_for_timeout(2500)
-
-        stage = "اكتشاف حقول اسم المستخدم وكلمة المرور"
-        # Discover login fields in the main document AND any iframes.
-        # Some portal builds render the authentication form inside a frame.
-        username_field = None
-        password_field = None
-        login_frame = None
-        existing_session_authenticated = False
-        field_summary = []
-        frame_summary = []
-
-        # The current QUREO login bundle identifies these exact controls:
-        # input#student_id and input#password. Prefer those stable IDs before
-        # falling back to generic visible-input discovery for other portal builds.
-        for _ in range(6):
-            for candidate_frame in page.frames:
-                try:
-                    exact_username = candidate_frame.locator("#student_id")
-                    exact_password = candidate_frame.locator("#password")
-                    if (
-                        await exact_username.count() > 0
-                        and await exact_password.count() > 0
-                        and await exact_username.first.is_visible()
-                        and await exact_password.first.is_visible()
-                    ):
-                        username_field = exact_username.first
-                        password_field = exact_password.first
-                        login_frame = candidate_frame
-                        field_summary.append(
-                            f"تم العثور على حقول QUREO المحددة: "
-                            f"#student_id و #password | frame={candidate_frame.url[:100]}"
-                        )
-                        break
-
-                    inputs = candidate_frame.locator("input:visible")
-                    count = await inputs.count()
-                    for index in range(min(count, 30)):
-                        field = inputs.nth(index)
-                        try:
-                            field_type = (await field.get_attribute("type") or "text").lower()
-                            field_name = await field.get_attribute("name") or ""
-                            field_id = await field.get_attribute("id") or ""
-                            placeholder = await field.get_attribute("placeholder") or ""
-                            aria_label = await field.get_attribute("aria-label") or ""
-                            field_summary.append(
-                                f"frame={candidate_frame.url[:100]}, type={field_type}, "
-                                f"name={field_name[:35]}, id={field_id[:35]}, "
-                                f"placeholder={placeholder[:35]}, label={aria_label[:35]}"
-                            )
-                            if field_type == "password" and password_field is None:
-                                password_field = field
-                                login_frame = candidate_frame
-                            elif field_type not in (
-                                "hidden", "submit", "button", "checkbox", "radio", "password"
-                            ) and username_field is None:
-                                username_field = field
-                                login_frame = candidate_frame
-                        except Exception:
-                            continue
-                    if username_field is not None and password_field is not None:
-                        break
-                except Exception:
-                    continue
-
-            if username_field is not None and password_field is not None:
-                break
-            await page.wait_for_timeout(2500)
-
-        for frame in page.frames:
-            try:
-                frame_summary.append(
-                    f"url={frame.url[:180]}, inputs={await frame.locator('input').count()}"
-                )
-            except Exception:
-                frame_summary.append(f"url={frame.url[:180]}, inputs=unavailable")
-
-        if username_field is None or password_field is None:
-            try:
-                current_path = urlsplit(page.url).path.lower().rstrip("/")
-                visible_text = (await page.locator("body").inner_text())[:3000].lower()
-            except Exception:
-                current_path, visible_text = "", ""
-            auth_markers = (
-                "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
-                "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
-                "الثقافة المالية", "financial literacy", "ログアウト",
-            )
-            if current_path and not current_path.endswith("/login") and any(
-                marker in visible_text for marker in auth_markers
-            ):
-                existing_session_authenticated = True
-                logger.info("Reused authenticated persistent profile for user %s", user_id)
-            else:
-                try:
-                    page_title = await page.title()
-                except Exception:
-                    page_title = "غير معروف"
-                try:
-                    visible_text = (await page.locator("body").inner_text())[:1200]
-                except Exception:
-                    visible_text = "لا يوجد نص قابل للقراءة"
-                browser_diagnostic = await format_page_diagnostics(page, diagnostics)
-                diagnostic = (
-                    f"العنوان: {page_title[:120]} | الرابط: {safe_page_url(page.url)} | "
-                    f"الحقول: {field_summary[:12] or 'لا توجد حقول ظاهرة'} | "
-                    f"الإطارات: {frame_summary[:8] or 'لا توجد إطارات'} | "
-                    f"النص الظاهر: {visible_text[:300]} | "
-                    f"تشخيص المتصفح: {browser_diagnostic[:1400]}"
-                )
-                await close_managed_browser(browser, context)
-                await playwright.stop()
-                return {
-                    "ok": False,
-                    "reason": (
-                        "لم أجد حقلي اسم المستخدم وكلمة المرور في الصفحة أو إطاراتها بعد انتظار تحميل التطبيق. "
-                        "قد تكون ملفات JavaScript لم تُحمّل أو أن المنصة غيّرت واجهة الدخول. "
-                        "تفاصيل الفحص: " + diagnostic
-                    ),
-                }
-    
-    
-        if not existing_session_authenticated:
-            stage = "إدخال بيانات الدخول وإرسال النموذج"
-            await username_field.fill(username_value)
-            await password_field.fill(password_value)
-
-            # Submit through Enter; do not guess a submit selector.
-            await password_field.press("Enter")
-            try:
-                await page.wait_for_load_state("domcontentloaded", timeout=20000)
-            except PlaywrightTimeoutError:
-                pass
-            await page.wait_for_timeout(5000)
-
-            current_url = page.url.lower()
-            body_text = (await page.locator("body").inner_text())[:5000].lower()
-
-            # Conservative success detection: URL changed away from login, and
-            # credential form is no longer visible. Never claim success otherwise.
-            login_form_visible = (
-                await username_field.count() > 0
-                and await password_field.count() > 0
-                and await username_field.first.is_visible()
-                and await password_field.first.is_visible()
-            )
-
-            failure_words = [
-                "invalid", "incorrect", "wrong password",
-                "ユーザー名またはパスワード", "اسم المستخدم أو كلمة المرور",
-                "كلمة المرور غير صحيحة", "بيانات الدخول غير صحيحة",
-            ]
-            if any(word in body_text for word in failure_words):
-                await close_managed_browser(browser, context)
-                await playwright.stop()
-                return {"ok": False, "reason": "المنصة أظهرت أن بيانات الدخول غير صحيحة."}
-
-            current_path = urlsplit(page.url).path.lower().rstrip("/")
-            auth_markers = (
-                "logout", "sign out", "تسجيل الخروج", "my courses", "my learning",
-                "lessons", "chapters", "ابدأ التعلم", "الفصول", "الدروس",
-                "الثقافة المالية", "financial literacy", "ログアウト",
-            )
-            authenticated_content_visible = any(marker in body_text for marker in auth_markers)
-            login_route_still_open = current_path.endswith("/login") and not authenticated_content_visible
-            if login_form_visible or login_route_still_open:
-                await close_managed_browser(browser, context)
-                await playwright.stop()
-                return {
-                    "ok": False,
-                    "reason": (
-                        f"لم يتم تأكيد تسجيل الدخول إلى {platform_label}. "
-                        "نموذج الدخول ما زال ظاهرًا أو لم تظهر علامة موثوقة على فتح المحتوى بعد إرسال البيانات."
-                    ),
-                }
-
-        # Financial Culture landing page has two choices in the supplied
-        # walkthrough. Click only the exact "ابدأ"/"Start" control, never "لعبة".
-        if selected_course == "course_finance":
-            start_button = page.get_by_role(
-                "button", name=re.compile(r"^\s*(ابدأ|Start)\s*$", re.IGNORECASE)
-            )
-            if await start_button.count() > 0:
-                await start_button.first.click(timeout=10000)
-                await page.wait_for_timeout(2000)
-
-        try:
-            await save_browser_profile_state(user_id, context, page)
-        except Exception as profile_error:
-            logger.warning("Initial browser profile save failed for user %s: %s", user_id, type(profile_error).__name__)
+        payload = await asyncio.to_thread(save_selenium_state, driver)
+        await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+        browser_name = "Chromium المحلي عبر Selenium"
         SESSIONS[user_id] = {
             "selected_course": selected_course,
             "platform_label": platform_label,
             "entry_url": entry_url,
             "download_items": [],
-            "playwright": playwright,
-            "browser": browser,
-            "context": context,
-            "page": page,
+            "driver": driver,
             "browser_name": browser_name,
+            "browser_engine": "selenium",
         }
         SESSIONS[user_id]["browser_profile_save_task"] = asyncio.create_task(
-            browser_profile_autosave(user_id, context, page)
+            selenium_profile_autosave(user_id, driver)
         )
-        return {"ok": True, "url": page.url, "browser": browser_name}
-
+        return {"ok": True, "url": result.get("url", entry_url), "browser": browser_name}
     except Exception as exc:
-        diagnostic_text = ""
-        if page is not None and diagnostics is not None:
-            try:
-                diagnostic_text = await format_page_diagnostics(page, diagnostics)
-            except Exception as diagnostic_exc:
-                diagnostic_text = f"تعذر جمع تشخيص الصفحة: {type(diagnostic_exc).__name__}: {str(diagnostic_exc)[:250]}"
-        detail = explain_browser_error(exc, stage)
-        if diagnostic_text:
-            detail += "\n\nتشخيص Chrome وقت الخطأ:\n" + diagnostic_text[:2100]
-        if browser_errors:
-            detail += "\n\nمحاولات تشغيل المتصفح:\n" + " | ".join(browser_errors)[:700]
-        await close_managed_browser(browser, context)
-        try:
-            await playwright.stop()
-        except Exception:
-            pass
-        logger.error("QUREO browser failure at %s: %s", stage, type(exc).__name__)
-        return {"ok": False, "reason": detail[:3700]}
+        await asyncio.to_thread(close_selenium_session, driver)
+        logger.exception("Selenium login failed for user %s", user_id)
+        return {
+            "ok": False,
+            "reason": (
+                f"تعذر تشغيل Chromium عبر Selenium: {type(exc).__name__}: "
+                f"{redact_diagnostic_text(str(exc))[:1100]}"
+            ),
+        }
 
 
 async def close_user_session(user_id: int):
+    """Save and close the user's local Selenium/Chromium session."""
     session = SESSIONS.pop(user_id, None)
     if not session:
         return
@@ -6656,28 +6238,18 @@ async def close_user_session(user_id: int):
         except asyncio.CancelledError:
             pass
 
-    if session.get("browser_engine") == "selenium":
-        driver = session.get("driver")
-        try:
-            if driver is not None:
-                payload = await asyncio.to_thread(save_selenium_state, driver)
-                await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
-        except Exception as exc:
-            logger.warning("Final Selenium profile save failed for user %s: %s", user_id, type(exc).__name__)
-        await asyncio.to_thread(close_selenium_session, driver)
-        shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
-        return
-
-    await close_managed_browser(session.get("browser"), session.get("context"))
-
+    driver = session.get("driver")
+    try:
+        if driver is not None:
+            payload = await asyncio.to_thread(save_selenium_state, driver)
+            await asyncio.to_thread(_save_browser_profile_sync, int(user_id), payload)
+    except Exception as exc:
+        logger.warning(
+            "Final Chromium profile save failed for user %s: %s",
+            user_id, type(exc).__name__,
+        )
+    await asyncio.to_thread(close_selenium_session, driver)
     shutil.rmtree(os.path.join(DOWNLOAD_ROOT, str(user_id)), ignore_errors=True)
-
-    playwright = session.get("playwright")
-    if playwright:
-        try:
-            await playwright.stop()
-        except Exception:
-            pass
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
