@@ -1644,6 +1644,34 @@ async def generate_and_send_research(query, update, context):
                 pass
 
 
+FEATURE_LABELS = {
+    "qureo": "المسار التعليمي QUREO",
+    "research": "مركز الأبحاث",
+    "school_ar": "المدارس الحكومية العربي",
+    "school_en": "مدارس اللغات",
+}
+
+def feature_enabled(feature: str) -> bool:
+    """Feature flags default to enabled unless explicitly placed in maintenance."""
+    if feature not in FEATURE_LABELS:
+        return False
+    return get_setting(f"feature_{feature}", "1") != "0"
+
+
+def feature_for_callback(callback_data: str) -> tuple[str, ...]:
+    """Map user-facing callbacks to the feature flags that protect them."""
+    if callback_data in {"school_ar", "school_en", "restart"}:
+        return ("qureo",) + ((callback_data,) if callback_data in {"school_ar", "school_en"} else ())
+    if callback_data.startswith("research_"):
+        return ("research",)
+    return ()
+
+
+def feature_maintenance_text(features) -> str:
+    labels = [FEATURE_LABELS.get(name, name) for name in features]
+    return "🛠️ الخدمة التالية متوقفة مؤقتًا للصيانة: " + "، ".join(labels) + "\nحاول مرة أخرى لاحقًا."
+
+
 def main_menu_keyboard(user_id: int | None = None):
     """Return a role-specific menu; VIP-only actions are never shown to ordinary users."""
     rows = []
