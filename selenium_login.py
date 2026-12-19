@@ -46,7 +46,7 @@ def _find_login_fields(driver, timeout: int = 25):
                     found = driver.find_elements(By.CSS_SELECTOR, "#password, input[type='password']")
                     password = next((x for x in found if x.is_displayed() and x.is_enabled()), None)
                     if username and password:
-                        return username, password
+                        return username, password, frame
                 except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
                     continue
         finally:
@@ -55,7 +55,7 @@ def _find_login_fields(driver, timeout: int = 25):
             except WebDriverException:
                 pass
         time.sleep(0.5)
-    return None, None
+    return None, None, None
 
 
 def login_with_driver(driver, username: str, password: str,
@@ -81,7 +81,7 @@ def login_with_driver(driver, username: str, password: str,
                 time.sleep(2)
 
         stage = "البحث عن حقول تسجيل الدخول"
-        user_field, pass_field = _find_login_fields(driver, timeout=timeout)
+        user_field, pass_field, login_frame = _find_login_fields(driver, timeout=timeout)
         if user_field is None or pass_field is None:
             text = _visible_text(driver)
             return {
@@ -92,6 +92,8 @@ def login_with_driver(driver, username: str, password: str,
             }
 
         stage = "إرسال بيانات الدخول"
+        if login_frame is not None:
+            driver.switch_to.frame(login_frame)
         user_field.clear()
         user_field.send_keys(username)
         pass_field.clear()
