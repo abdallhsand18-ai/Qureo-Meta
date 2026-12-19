@@ -224,6 +224,44 @@ async def enqueue_solve_request(user_id: int, is_vip: bool = False):
             LOCAL_ACTIVE_SOLVE_ITEM["turn"].set()
     return item
 
+async def get_solve_queue_snapshot():
+    """Return a truthful snapshot of active and waiting lesson-solve requests."""
+    if REDIS_CLIENT is not None:
+        try:
+            total = int(await REDIS_CLIENT.zcard(REDIS_QUEUE_KEY))
+            active_member = await REDIS_CLIENT.get(REDIS_ACTIVE_KEY)
+            active = 1 if active_member else 0
+            return {"total": total, "active": active, "waiting": max(0, total - active)}
+        except Exception:
+            logger.exception("Could not read Redis solve queue snapshot")
+            return None
+
+    async with SOLVE_QUEUE_LOCK:
+        total = len(SOLVE_QUEUE)
+        active = 1 if LOCAL_ACTIVE_SOLVE_ITEM is not None else 0
+        return {"total": total, "active": active, "waiting": max(0, total - active)}
+
+
+def format_solve_queue_status(snapshot):
+    """Render a compact queue-depth meter; it is not a completion percentage."""
+    if snapshot is None:
+        return "📊 *طابور الحل:* تعذّر تحديث العدد الآن؛ حاول بعد لحظات."
+
+    total = max(0, int(snapshot.get("total", 0)))
+    active = max(0, int(snapshot.get("active", 0)))
+    waiting = max(0, int(snapshot.get("waiting", 0)))
+    filled = min(total, 10)
+    meter = "🟦" * filled + "▫️" * (10 - filled)
+    count_label = f"{total} طلب" + ("+" if total > 10 else "")
+    state = "🟢 لا توجد طلبات منتظرة" if waiting == 0 else f"⏳ في الانتظار: *{waiting}*"
+    return (
+        "📊 *طابور حل التدريبات الآن*\n"
+        f"{meter}\n"
+        f"⚙️ قيد التنفيذ: *{active}*  •  {state}\n"
+        f"📥 إجمالي الطلبات: *{count_label}*"
+    )
+
+
 async def queue_position(item):
     if item.get("redis"):
         rank = await REDIS_CLIENT.zrank(REDIS_QUEUE_KEY, item["member"])
@@ -4748,6 +4786,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data.clear()
+    queue_snapshot = await get_solve_queue_snapshot()
+    queue_status = format_solve_queue_status(queue_snapshot)
     await send_brand_photo(
         update.effective_message, "welcome.jpg",
         "╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮\n"
@@ -4764,7 +4804,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
         f"🎟️ نوع الحساب: {'👑 VIP المميز' if is_vip_user(update.effective_user.id) else 'عادي'}\n"
         "🎓 تعلّم بذكاء • 📘 أنشئ بحثك • 📂 استلم ملفاتك\n"
-        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇\n\n🔐 تنبيه الخصوصية: يتم تسجيل نشاطك ورسائلك المرسلة للبوت وردوده لأغراض الدعم، ويمكن للمسؤول مراجعة سجل المحادثة. لا ترسل كلمات مرور أو بيانات حساسة.",
+        "اختر الخدمة المناسبة للبدء. كل خطوة منظمة حتى إنجاز مهمتك. 👇\n\n"\n        f"{queue_status}\n\n🔐 تنبيه الخصوصية: يتم تسجيل نشاطك ورسائلك المرسلة للبوت وردوده لأغراض الدعم، ويمكن للمسؤول مراجعة سجل المحادثة. لا ترسل كلمات مرور أو بيانات حساسة.",
         reply_markup=main_menu_keyboard(update.effective_user.id if update and update.effective_user else None),
         parse_mode="Markdown",
     )
