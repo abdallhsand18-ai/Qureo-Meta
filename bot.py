@@ -78,6 +78,7 @@ _DEFAULT_DATA_ROOT = (
     else "/tmp/qureo_meta"
 )
 DATA_ROOT = os.path.abspath(os.getenv("QUREO_DATA_DIR", _DEFAULT_DATA_ROOT))
+DOWNLOAD_ROOT = os.path.join(DATA_ROOT, "downloads")
 # Route tempfile-based outputs to the writable application data directory (important on Android/Termux).
 tempfile.tempdir = DATA_ROOT
 ADMIN_ID = 8010070815
