@@ -27,6 +27,8 @@ def _resolve_binary(env_name: str, default_path: str, command_name: str) -> str:
     if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
         return candidate
     discovered = shutil.which(command_name)
+    if not discovered and command_name == "chromium-browser":
+        discovered = shutil.which("chromium")
     if discovered:
         return discovered
     raise RuntimeError(
